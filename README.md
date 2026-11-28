@@ -192,7 +192,7 @@ and Xvfb for Google and for `name@browser` queries.
    ```
 
 The plain image contains no Chrome and no Xvfb. It cannot use Google or an `@browser` item.
-The image is about 138 MB on x86_64 and 159 MB on arm64.
+The image is about 147 MB on x86_64 and 167 MB on arm64.
 Use `http://127.0.0.1:7268` on the host to reach the daemon.
 
 On arm64, `docker build -t scour .` builds natively. On x86_64, enable arm64 emulation through `binfmt`
@@ -265,8 +265,7 @@ docker run -d --name scour-browser \
   scour:browser
 ```
 
-The directory must belong to UID 10001. Otherwise the daemon exits with code 1 and says that it is not a
-directory of this user. Use a dedicated directory: the daemon deletes every entry in the profile root at start.
+The directory must belong to UID 10001. Otherwise the daemon exits with code 1. Use a dedicated directory: the daemon deletes every entry in the profile root at start.
 
 ### Risks
 
@@ -278,6 +277,9 @@ Other containers on the same Docker network can reach the daemon and the DevTool
 ports use host loopback. If you run other containers, create a separate network with
 `docker network create scour`. Add `--network scour` before the image name and leave unrelated containers off that
 network.
+
+`--network host` is not supported. With host networking, the forwarder listens on the host's LAN address, so
+ports 7268 and 7269 are open to the LAN.
 
 ## Use MCP
 

@@ -45,7 +45,7 @@ flowchart LR
 | Engine state | Each engine tracks its last state, block rest, pace tokens and rolling 24-hour request count. Both methods of an engine share this state. | Rust, in memory | built for DuckDuckGo, Bing and Google |
 | Challenge queue | Keeps one open Google reCAPTCHA per engine with its ID, live link and expiry time. The agent passes the link to a person. Each block moves the challenge to the new `ready_at`. When the tab loads results, the daemon ends the rest, removes the challenge and closes the tab. At expiry, the daemon removes the challenge and closes the tab. Closing the tab or ending the session clears the challenge and preserves the rest. Bing Turnstile is in the Backlog (#53). | Rust, in memory | built for Google |
 | Fixtures and canary | Saved DuckDuckGo, Bing and Google pages test the parsers. The Google fixtures are `fixtures/google/results.html` (the #15 page from more than 3 hours after a solve, 8 results), `web-results.html` (the #37 page, 10 results) and `sorry.html`. The `challenge-server` Docker target and browser tests share the local Google fixture server in `examples/challenge_server/`. Planned: `scour canary` sends one query to each engine and prints its health. Also planned: the headful Bing result and Turnstile pages from spike #31 (`fixture-bing-results.html`, `fixture-bing-turnstile.html`). The #31 saver removed inline `<script>` text, so the Turnstile marker test also uses an unchanged #14 result page (`bing-bing-headful-01.html`). | Rust tests | built for DuckDuckGo, Bing and Google |
-| Packaging | The `scour` image runs the HTTP engines and is about 138 MB on x86_64 and 159 MB on arm64. The `scour:browser` image adds Debian Chromium and Xvfb, is about 1.16 GB on x86_64, starts with `--browser`, and enables DuckDuckGo and Google in its config. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. | Docker, static musl binary | `scour` built for x86_64 and arm64; `scour:browser` built for x86_64, with arm64 planned |
+| Packaging | The `scour` image runs the HTTP engines and is about 147 MB on x86_64 and 167 MB on arm64. The `scour:browser` image adds Debian Chromium and Xvfb, is about 1.16 GB on x86_64, starts with `--browser`, and enables DuckDuckGo and Google in its config. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. | Docker, static musl binary | `scour` built for x86_64 and arm64; `scour:browser` built for x86_64, with arm64 planned |
 
 ## Browser lifecycle
 
@@ -427,7 +427,7 @@ result link and downloads no file, so this costs nothing.
   handshake and a session table for a tool that holds no conversation state. If a client needs sessions, turn that
   mode on and record why.
 - **Two Docker images.** Users who do not need Google do not download a browser. We did not use one image, because
-  the browser image is about 1.16 GB against about 138 MB for the plain image. `scour:browser` has one browser,
+  the browser image is about 1.16 GB against about 147 MB for the plain image. `scour:browser` has one browser,
   not two.
 - **Docker packaging.** The plain image contains the HTTP engines. The browser image adds Debian Chromium and
   Xvfb; `--target browser` selects it, and a default build stays the plain image.
@@ -444,7 +444,7 @@ result link and downloads no file, so this costs nothing.
   4. **Zig.** BoringSSL (`btls-sys` 0.5.6) needs `cmake`, `git`, `libclang` and a C++ standard library.
      Debian's `musl-tools` supplies no musl C++ toolchain. The Alpine musl Rust image could not load `libclang`
      in spike #1. Zig supplies the musl C and C++ toolchains used to build the static x86_64 and aarch64 binaries.
-  5. **Static build check.** The Zig build produces a static binary of about 12.9 MB on x86_64 and 11.8 MB on aarch64.
+  5. **Static build check.** The Zig build produces a static binary of about 19.7 MB on x86_64 and 17.7 MB on aarch64.
      `scour serve --help` shows only `--config`, `--browser` and `--help`. It has no port option.
   6. **Stage layout.** The `runtime` stage supplies the files and entrypoint used by the final `scour` stage.
      The `browser` stage extends `runtime` before the final `scour` stage and adds Chromium, Xvfb, the browser
