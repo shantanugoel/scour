@@ -45,19 +45,28 @@ Each release has a static musl binary for x86_64 and one for aarch64. The assets
    ./scour serve
    ```
 
+   Run a search in a second terminal.
+
+   ```sh
+   ./scour search "rust async runtime"
+   ```
+
 ### Images
 
 Both images are on GHCR. Use the release version, without the leading `v`.
 
+The plain image runs the HTTP engines. Start it with the port published on host loopback.
+
 ```sh
-docker pull ghcr.io/shantanugoel/scour:0.1.0-rc.1
-docker pull ghcr.io/shantanugoel/scour:0.1.0-rc.1-browser
+docker run -d --name scour -p 127.0.0.1:7268:7268 ghcr.io/shantanugoel/scour:0.1.0-rc.1
 ```
 
-The plain image publishes `-p 127.0.0.1:7268:7268`. The browser image publishes
-`-p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269`. Use the `docker run` lines in
-[The scour image](#the-scour-image) and [The scour:browser image](#the-scourbrowser-image).
-Replace the image name in each line with the name above.
+The browser image adds Chromium and Xvfb, and it starts with `--browser`. Start it with both ports published
+on host loopback.
+
+```sh
+docker run -d --name scour-browser -p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269 ghcr.io/shantanugoel/scour:0.1.0-rc.1-browser
+```
 
 ## Build
 

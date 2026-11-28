@@ -446,15 +446,17 @@ result link and downloads no file, so this costs nothing.
      in spike #1. Zig supplies the musl C and C++ toolchains used to build the static x86_64 and aarch64 binaries.
   5. **Static build check.** The Zig build produces a static binary of about 19.7 MB on x86_64 and 17.7 MB on aarch64.
      `scour serve --help` shows only `--config`, `--browser` and `--help`. It has no port option.
-  6. **Stage layout.** The `runtime` stage supplies the files and entrypoint used by the final `scour` stage.
-     The `browser` stage extends `runtime` before the final `scour` stage and adds Chromium, Xvfb, the browser
-     config and `CMD ["--browser"]`. A build with `--target browser` selects the browser image, and a default
-     build produces the plain image.
+  6. **Stage layout.** The `runtime` stage supplies the files and entrypoint for both images. The `browser`
+     stage extends `runtime` and adds Chromium, Xvfb, the browser config and `CMD ["--browser"]`. The final
+     `scour` stage extends `runtime` without a change. The `binary` stage copies the build to a scratch image
+     and exports `/scour`, which the release workflow uses for the tarballs. A build with `--target browser`
+     selects the browser image, and a default build produces the plain image.
   7. **Multi-arch.** The build stage runs on `$BUILDPLATFORM` and selects the Zig archive with `BUILDARCH`.
      It selects the Rust target with `TARGETARCH` and places the binary at `/build/scour` for the runtime stage.
      Both selections stop the build for unsupported architectures. During a cross-build, only the runtime package
      setup runs under QEMU. Compiling Rust and BoringSSL under QEMU takes much longer. One Dockerfile per
-     architecture would duplicate the runtime stages. The planned release workflow will check arm64 in CI.
+     architecture would duplicate the runtime stages. The release workflow builds both architectures and
+     smoke-tests the arm64 binary and images under QEMU on an x86_64 runner.
 
 ## Unknowns
 

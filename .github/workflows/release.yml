@@ -4,10 +4,6 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
-  packages: write
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -18,15 +14,20 @@ env:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set the version
         run: |
           case "$GITHUB_REF_NAME" in
             v*) version=${GITHUB_REF_NAME#v} ;;
             *) echo "release: the tag must start with v" >&2; exit 1 ;;
           esac
-          if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z._-]+$'; then
+          if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z_][0-9A-Za-z._-]{0,127}$'; then
             echo "release: the tag is not a valid image tag: $version" >&2
             exit 1
           fi
@@ -78,6 +79,10 @@ jobs:
               sleep 0.1
             done
             if [ -z "$ready" ]; then
+              cat "$fixture/daemon.log"
+              return 1
+            fi
+            if ! kill -0 "$daemon_pid" 2>/dev/null; then
               cat "$fixture/daemon.log"
               return 1
             fi
@@ -133,7 +138,6 @@ jobs:
             if [ "$target" = browser ]; then
               config="$fixture/browser.toml"
               expected='duckduckgo@browser: ok (10 results)'
-              args+=(-p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269)
               if [ "$platform" = linux/arm64 ]; then
                 args+=(-e CHROME=/tmp/chrome-no-zygote -v "$fixture/chrome-no-zygote:/tmp/chrome-no-zygote:ro")
               fi
@@ -141,7 +145,6 @@ jobs:
             else
               config="$fixture/plain.toml"
               expected='duckduckgo@http: ok (10 results)'
-              args+=(-p 127.0.0.1:7268:7268)
               args+=(-v "$config:/etc/scour/config.toml:ro" "$image" --config /etc/scour/config.toml)
             fi
             containers="$containers $name"
