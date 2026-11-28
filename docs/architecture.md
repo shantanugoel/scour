@@ -68,8 +68,10 @@ flowchart LR
 - Query tabs share one CDP browser context. Its cache, history, cookies and storage stay in memory.
   Chrome starts with a temporary profile and a blank tab. Its `TMPDIR`, `HOME`, `XDG_CONFIG_HOME`,
   `XDG_CACHE_HOME` and `XDG_DATA_HOME` are in the run directory. Thus its crash dumps, NSS database and font
-  cache stay in the run directory, and deleting that directory deletes them. A crash dump with a page URL is
-  no exception.
+  cache stay in the run directory, and deleting that directory deletes them. The daemon removes
+  `CHROME_CONFIG_HOME` and `BREAKPAD_DUMP_LOCATION` from Chrome's environment, because either variable moves
+  the crash database outside the run directory. Crash reporting stays on. `--disable-breakpad` does not stop
+  crashpad on Chromium 157. `--disable-crashpad-for-testing` does, but it is a testing switch.
 - One supervisor task for each Chrome session ends the session when Chrome exits or when
   `[browser] idle_seconds` passes without a browser query or a solve. The default is 5400 seconds (90 minutes).
   The range is 1 to 86400. A query or open challenge holds the CDP client and keeps the session busy.

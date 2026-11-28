@@ -1376,7 +1376,6 @@ async fn a_browser_crash_keeps_chrome_files_in_the_run_directory() {
     assert_rendered(daemon.search(None).await);
     let run = daemon.run_dir();
     let user = daemon.root.join("user");
-    let before = files_under(&user);
 
     let (port, _) = daemon.devtools_address();
     let crash = local_client()
@@ -1395,10 +1394,7 @@ async fn a_browser_crash_keeps_chrome_files_in_the_run_directory() {
         "Chrome wrote the crash dump to {}",
         dump.display()
     );
-    let written: Vec<_> = files_under(&user)
-        .into_iter()
-        .filter(|path| !before.contains(path))
-        .collect();
+    let written = files_under(&user);
     assert!(
         written.is_empty(),
         "Chrome wrote files outside the run directory: {written:?}"
@@ -1792,6 +1788,8 @@ exec sleep 60
             .env("XDG_CONFIG_HOME", user.join("config"))
             .env("XDG_CACHE_HOME", user.join("cache"))
             .env("XDG_DATA_HOME", user.join("data"))
+            .env("CHROME_CONFIG_HOME", user.join("chrome-config"))
+            .env("BREAKPAD_DUMP_LOCATION", user.join("breakpad"))
             .stdout(Stdio::null());
         if let Some(endpoint) = endpoint {
             command
