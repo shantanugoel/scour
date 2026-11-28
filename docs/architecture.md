@@ -45,7 +45,7 @@ flowchart LR
 | Engine state | Each engine tracks its last state, block rest, pace tokens and rolling 24-hour request count. Both methods of an engine share this state. | Rust, in memory | built for DuckDuckGo, Bing and Google |
 | Challenge queue | Keeps one open Google reCAPTCHA per engine with its ID, live link and expiry time. The agent passes the link to a person. Each block moves the challenge to the new `ready_at`. When the tab loads results, the daemon ends the rest, removes the challenge and closes the tab. At expiry, the daemon removes the challenge and closes the tab. Closing the tab or ending the session clears the challenge and preserves the rest. Bing Turnstile is in the Backlog (#53). | Rust, in memory | built for Google |
 | Fixtures and canary | Saved DuckDuckGo, Bing and Google pages test the parsers. The Google fixtures are `fixtures/google/results.html` (the #15 page from more than 3 hours after a solve, 8 results), `web-results.html` (the #37 page, 10 results) and `sorry.html`. The `challenge-server` Docker target and browser tests share the local Google fixture server in `examples/challenge_server/`. Planned: `scour canary` sends one query to each engine and prints its health. Also planned: the headful Bing result and Turnstile pages from spike #31 (`fixture-bing-results.html`, `fixture-bing-turnstile.html`). The #31 saver removed inline `<script>` text, so the Turnstile marker test also uses an unchanged #14 result page (`bing-bing-headful-01.html`). | Rust tests | built for DuckDuckGo, Bing and Google |
-| Packaging | The `scour` image runs the HTTP engines and is about 147 MB on x86_64 and 167 MB on arm64. The `scour:browser` image adds Debian Chromium and Xvfb, is about 1.16 GB on x86_64 and 1.18 GB on arm64, starts with `--browser`, and enables DuckDuckGo and Google in its config. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. | Docker, static musl binary | `scour` and `scour:browser` built for x86_64 and arm64; the arm64 browser ran under qemu-user only |
+| Packaging | The `scour` image runs the HTTP engines and is about 147 MB on x86_64 and 167 MB on arm64. The `scour:browser` image adds Debian Chromium and Xvfb, is about 1.16 GB on x86_64 and 1.18 GB on arm64, starts with `--browser`, and enables DuckDuckGo and Google in its config. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. A `v*` tag runs `.github/workflows/release.yml`: it builds both static binaries as tarballs with SHA-256 files, smoke-tests the binaries and images, pushes both images for both architectures to GHCR, and creates the GitHub Release. | Docker, static musl binary | `scour` and `scour:browser` built for x86_64 and arm64; the arm64 browser ran under qemu-user only |
 
 ## Browser lifecycle
 
@@ -446,15 +446,17 @@ result link and downloads no file, so this costs nothing.
      in spike #1. Zig supplies the musl C and C++ toolchains used to build the static x86_64 and aarch64 binaries.
   5. **Static build check.** The Zig build produces a static binary of about 19.7 MB on x86_64 and 17.7 MB on aarch64.
      `scour serve --help` shows only `--config`, `--browser` and `--help`. It has no port option.
-  6. **Stage layout.** The `runtime` stage supplies the files and entrypoint used by the final `scour` stage.
-     The `browser` stage extends `runtime` before the final `scour` stage and adds Chromium, Xvfb, the browser
-     config and `CMD ["--browser"]`. A build with `--target browser` selects the browser image, and a default
-     build produces the plain image.
+  6. **Stage layout.** The `runtime` stage supplies the files and entrypoint for both images. The `browser`
+     stage extends `runtime` and adds Chromium, Xvfb, the browser config and `CMD ["--browser"]`. The final
+     `scour` stage extends `runtime` without a change. The `binary` stage copies the build to a scratch image
+     and exports `/scour`, which the release workflow uses for the tarballs. A build with `--target browser`
+     selects the browser image, and a default build produces the plain image.
   7. **Multi-arch.** The build stage runs on `$BUILDPLATFORM` and selects the Zig archive with `BUILDARCH`.
      It selects the Rust target with `TARGETARCH` and places the binary at `/build/scour` for the runtime stage.
      Both selections stop the build for unsupported architectures. During a cross-build, only the runtime package
      setup runs under QEMU. Compiling Rust and BoringSSL under QEMU takes much longer. One Dockerfile per
-     architecture would duplicate the runtime stages. The planned release workflow will check arm64 in CI.
+     architecture would duplicate the runtime stages. The release workflow builds both architectures and
+     smoke-tests the arm64 binary and images under QEMU on an x86_64 runner.
 
 ## Unknowns
 

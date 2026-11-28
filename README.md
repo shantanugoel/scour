@@ -5,6 +5,69 @@ A person can turn on Bing in a configuration file, and Google with `--browser` o
 
 scour is for personal use. Do not run scour as a public instance.
 
+## Install
+
+You can install scour without Rust. Download a binary from a GitHub Release, or pull one of the two images from GHCR.
+
+### Binaries
+
+Each release has a static musl binary for x86_64 and one for aarch64. The assets are on the
+[releases page](https://github.com/shantanugoel/scour/releases).
+
+1. Set `version` to the release without the leading `v`.
+
+   ```sh
+   version=0.1.0-rc.1
+   ```
+
+2. Download the tarball for your machine and its SHA-256 file.
+
+   ```sh
+   # x86_64
+   curl -LO "https://github.com/shantanugoel/scour/releases/download/v$version/scour-$version-x86_64-unknown-linux-musl.tar.gz"
+   curl -LO "https://github.com/shantanugoel/scour/releases/download/v$version/scour-$version-x86_64-unknown-linux-musl.tar.gz.sha256"
+
+   # aarch64
+   curl -LO "https://github.com/shantanugoel/scour/releases/download/v$version/scour-$version-aarch64-unknown-linux-musl.tar.gz"
+   curl -LO "https://github.com/shantanugoel/scour/releases/download/v$version/scour-$version-aarch64-unknown-linux-musl.tar.gz.sha256"
+   ```
+
+3. Check the SHA-256 and unpack the tarball. This example uses x86_64.
+
+   ```sh
+   sha256sum -c "scour-$version-x86_64-unknown-linux-musl.tar.gz.sha256"
+   tar -xzf "scour-$version-x86_64-unknown-linux-musl.tar.gz"
+   ```
+
+4. Start the daemon and search, as in [Run](#run).
+
+   ```sh
+   ./scour serve
+   ```
+
+   Run a search in a second terminal.
+
+   ```sh
+   ./scour search "rust async runtime"
+   ```
+
+### Images
+
+Both images are on GHCR. Use the release version, without the leading `v`.
+
+The plain image runs the HTTP engines. Start it with the port published on host loopback.
+
+```sh
+docker run -d --name scour -p 127.0.0.1:7268:7268 ghcr.io/shantanugoel/scour:0.1.0-rc.1
+```
+
+The browser image adds Chromium and Xvfb, and it starts with `--browser`. Start it with both ports published
+on host loopback.
+
+```sh
+docker run -d --name scour-browser -p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269 ghcr.io/shantanugoel/scour:0.1.0-rc.1-browser
+```
+
 ## Build
 
 1. Install Rust 1.98 or later, `cmake`, a C/C++ toolchain and `libclang`.

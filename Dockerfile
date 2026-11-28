@@ -68,6 +68,9 @@ USER 10001
 ENTRYPOINT ["/usr/bin/tini", "--", "challenge-server"]
 CMD ["0.0.0.0:8080"]
 
+FROM scratch AS binary
+COPY --from=build /build/scour /scour
+
 FROM runtime AS browser
 
 USER root
