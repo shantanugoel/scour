@@ -108,7 +108,7 @@ impl Browser {
 
     pub async fn open_tab(&self, deadline: Instant) -> Result<Tab, OpenTabError> {
         let mut retried = false;
-        let mut started = false;
+        let mut started = None;
         loop {
             let mut state = timeout_at(deadline, self.state.clone().lock_owned())
                 .await
@@ -116,12 +116,23 @@ impl Browser {
             if Instant::now() >= deadline {
                 return Err(STARTING.into());
             }
+            if let Some(cdp) = &started
+                && !matches!(&*state, State::Running(session) if Arc::ptr_eq(&session.cdp, cdp))
+            {
+                return Err(match &*state {
+                    State::Stopped => STOPPING,
+                    _ => LOST_CHROME,
+                }
+                .into());
+            }
             if let State::Running(session) = &mut *state
                 && session.chrome_exited()
             {
-                timeout_at(deadline, end(state, State::Idle))
-                    .await
-                    .map_err(|_| STARTING)?;
+                let ended = timeout_at(deadline, end(state, State::Idle)).await;
+                if started.is_some() {
+                    return Err(LOST_CHROME.into());
+                }
+                ended.map_err(|_| STARTING)?;
                 continue;
             }
             let cdp = match &mut *state {
@@ -131,12 +142,13 @@ impl Browser {
                 }
                 State::Idle => {
                     let started_session = self.start(state)?;
-                    timeout_at(deadline, started_session)
-                        .await
-                        .map_err(|_| STARTING)?
-                        .map_err(|_| STOPPING)?
-                        .map_err(OpenTabError::Message)?;
-                    started = true;
+                    started = Some(
+                        timeout_at(deadline, started_session)
+                            .await
+                            .map_err(|_| STARTING)?
+                            .map_err(|_| STOPPING)?
+                            .map_err(OpenTabError::Message)?,
+                    );
                     continue;
                 }
                 State::Stopped => return Err(STOPPING.into()),
@@ -164,7 +176,8 @@ impl Browser {
 
             let opening_cdp = cdp.clone();
             let proxied = self.proxy.is_some();
-            // CDP may finish creating the target after the query has timed out.
+            // new_page gives us the target ID only after initialization. Keep the task
+            // and its permit alive past the query deadline so it can close a late target.
             let opening = tokio::spawn(async move {
                 opening_cdp.new_page("about:blank").await.map(|page| Tab {
                     open: Some(OpenPage {
@@ -182,7 +195,7 @@ impl Browser {
                 Ok(Ok(Ok(tab))) if Instant::now() < page_deadline => return Ok(tab),
                 Err(_) | Ok(Ok(Ok(_) | Err(CdpError::Timeout))) => return Err(timed_out()),
                 Ok(Err(_)) => return Err(LOST_CHROME.into()),
-                Ok(Ok(Err(_))) if started || retried => return Err(LOST_CHROME.into()),
+                Ok(Ok(Err(_))) if started.is_some() || retried => return Err(LOST_CHROME.into()),
                 Ok(Ok(Err(_))) => {
                     // Chrome can close CDP before try_wait sees its exit.
                     let state = timeout_at(deadline, self.state.clone().lock_owned())
@@ -203,7 +216,7 @@ impl Browser {
     fn start(
         &self,
         mut state: OwnedMutexGuard<State>,
-    ) -> Result<oneshot::Receiver<Result<(), String>>, OpenTabError> {
+    ) -> Result<oneshot::Receiver<Result<Arc<CdpBrowser>, String>>, OpenTabError> {
         let mut starts = self.starts.lock().expect("browser starts");
         let starts = starts.as_mut().ok_or(STOPPING)?;
         while starts.try_join_next().is_some() {}
@@ -217,7 +230,11 @@ impl Browser {
             let _root = root;
             let result = Session::start(&settings, weak_state, idle, proxy.as_ref())
                 .await
-                .map(|session| *state = State::Running(session));
+                .map(|session| {
+                    let cdp = session.cdp.clone();
+                    *state = State::Running(session);
+                    cdp
+                });
             drop(state);
             let _ = send.send(result);
         });
@@ -275,7 +292,7 @@ impl OpenPage {
                 cdp,
                 permit: _permit,
             } = self;
-            // Close through the browser so page unload hooks cannot keep the tab open.
+            // The browser session can acknowledge the close while Chrome tears down the page.
             cdp.execute(CloseTargetParams::new(page.target_id().clone()))
                 .await?;
             Ok(())

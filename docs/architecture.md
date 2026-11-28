@@ -70,7 +70,7 @@ flowchart LR
   The deferred check stays in the supervisor's `select!`, so a Chrome crash still ends the session at once.
   The run directory and profile go away on both paths.
 - A query that reuses a running session and loses CDP while it opens its page ends that session and starts
-  one new session. An error on the new session, or any error after navigation starts, is final.
+  one new session. Loss of a session the query started is final, as is any error after navigation starts.
 - `Group::spawn` sets `PR_SET_PDEATHSIG` in `pre_exec`. Chrome gets SIGKILL and Xvfb gets SIGTERM when the daemon
   dies. The signal fires when the spawning thread exits, so the daemon spawns children only on the runtime thread;
   `main` keeps the `current_thread` runtime.
@@ -80,7 +80,8 @@ flowchart LR
   session is gone, so a new start never overlaps it.
 - The daemon allows four query tabs (`TABS = 4`). This fits the default burst of three requests.
   In the local Chromium measurements, four tabs used 396 MiB on the saved fixture and 733 MiB on the heavy fixture.
-  Eight tabs used over 1 GiB on the heavy fixture. A close task keeps the tab permit until it closes the target.
+  Eight tabs used over 1 GiB on the heavy fixture. A close task keeps the tab permit until the CDP command returns.
+  A successful reply means Chrome accepted the close. The page can remain visible in CDP while Chrome closes it.
 - Shutdown aborts any start in progress and waits for its process and profile cleanup.
 - A user-supplied CDP URL is planned.
 
@@ -178,6 +179,7 @@ result link and downloads no file, so this costs nothing.
   The CLI waits up to 45 seconds for a response from the daemon.
   A browser query has 40 seconds from admission for the pace wait, the browser start, the tab wait and the page.
   The page gets up to 10 seconds of the remaining time, including the time to open its tab.
+  The tab-open task can outlive the query deadline. It holds the permit so it can close a target that opens late.
   Xvfb and Chrome each have 30 seconds to start. The start task keeps running if the query runs out of time.
   A timed-out browser query reports `error` with one of these messages:
   - `Chrome is still starting; search again in a few seconds` if the start or state lock takes too long.

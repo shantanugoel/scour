@@ -147,7 +147,7 @@ async fn a_full_browser_returns_an_error_at_the_tab_wait_deadline() {
 #[tokio::test]
 async fn a_hung_browser_page_times_out_and_closes_its_target() {
     let _displays = DISPLAYS.lock().await;
-    let (engine, _) = budget_fixture_server().await;
+    let (engine, requests) = budget_fixture_server().await;
     let mut daemon = TestDaemon::start('k', "duckduckgo@browser", engine, 0, None).await;
     assert_eq!(daemon.search(None).await.engines[0].state, EngineState::Ok);
     let active_port =
@@ -177,20 +177,34 @@ async fn a_hung_browser_page_times_out_and_closes_its_target() {
             .collect::<BTreeSet<_>>()
     };
     let before = pages().await;
-    let answer = search_query(daemon.address, HUNG_QUERY, None).await;
+    let observe_target = async {
+        poll("the hung page request", Duration::from_secs(10), || {
+            (requests.load(Ordering::Relaxed) == 1).then_some(())
+        })
+        .await;
+        let open = pages().await;
+        let added: Vec<_> = open.difference(&before).collect();
+        assert_eq!(added.len(), 1, "new page targets: {added:?}");
+        added[0].clone()
+    };
+    let (answer, target) = tokio::join!(
+        search_query(daemon.address, HUNG_QUERY, None),
+        observe_target
+    );
     assert_eq!(answer.engines[0].state, EngineState::Error, "{answer:?}");
     assert_eq!(
         answer.engines[0].error.as_deref(),
         Some("no answer from 127.0.0.1 in 10 s")
     );
     assert_eq!(answer.engines[0].daily_count, 2);
+    // The warm-up target can still be closing when we take the first snapshot.
     timeout(Duration::from_secs(5), async {
-        while pages().await != before {
+        while !pages().await.is_subset(&before) {
             sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("the timed-out page target should close");
+    .unwrap_or_else(|_| panic!("timed-out target {target} or another new page is still open"));
     daemon.stop(libc::SIGTERM).await;
 }
 
@@ -779,6 +793,66 @@ async fn chrome_crash_ends_the_session_and_the_next_query_starts_chrome() {
 
     daemon.stop(libc::SIGTERM).await;
     daemon.assert_empty_root();
+}
+
+#[tokio::test]
+async fn a_query_does_not_restart_chrome_when_its_own_start_exits() {
+    let _displays = DISPLAYS.lock().await;
+    let engine = fixture_server().await;
+    let mut chrome = TestDaemon::start('v', "duckduckgo@browser", engine, 0, None).await;
+    assert_rendered(chrome.search(None).await);
+    let active_port =
+        fs::read_to_string(chrome.run_dir().join("profile/DevToolsActivePort")).unwrap();
+    let mut lines = active_port.lines();
+    let port: u16 = lines.next().unwrap().parse().unwrap();
+    let path = lines.next().unwrap();
+    let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("ws://{}{path}", relay.local_addr().unwrap());
+    let mut daemon = TestDaemon::start('w', "duckduckgo@browser", engine, 0, Some(&endpoint)).await;
+    let request = tokio::spawn(search(daemon.address, None));
+    let marker = daemon.root.join("fake");
+    let first_start = poll("fake Chrome to start", Duration::from_secs(15), || {
+        fs::read_to_string(&marker)
+            .ok()
+            .filter(|line| line.ends_with('\n'))
+    })
+    .await;
+    fs::write(daemon.root.join("announce"), []).unwrap();
+    let (mut client, _) = timeout(Duration::from_secs(5), relay.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(relay);
+
+    // Let the real CDP handshake succeed only after the process has exited.
+    let pid: i32 = first_start
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    poll("fake Chrome to exit", Duration::from_secs(5), || {
+        let status = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        status.rsplit_once(") Z ").map(|_| ())
+    })
+    .await;
+    let mut server = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let forward =
+        tokio::spawn(async move { tokio::io::copy_bidirectional(&mut client, &mut server).await });
+    let answer = request.await.unwrap();
+    assert_eq!(
+        fs::read_to_string(marker).unwrap(),
+        first_start,
+        "Chrome restarted"
+    );
+    assert_start_failure(answer, "lost the connection to Chrome");
+    daemon.assert_empty_root();
+    daemon.stop(libc::SIGTERM).await;
+    forward.abort();
+    chrome.stop(libc::SIGTERM).await;
 }
 
 #[tokio::test]
