@@ -219,7 +219,8 @@ docker build --target browser -t scour:browser .
 ```
 
 Add `--platform linux/arm64` for an arm64 image. On x86_64, enable emulation as shown above. The runtime
-packages install under QEMU, so this build is slow.
+packages install under QEMU, so this build is slow. Under QEMU, the children of Chrome's zygote die at start,
+so set `CHROME` to a wrapper that adds `--no-zygote` to try the image.
 
 Start it with both ports published on host loopback.
 
