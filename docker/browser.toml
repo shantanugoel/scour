@@ -1,0 +1,2 @@
+# The browser image starts with --browser. Google needs Chrome.
+engines = ["duckduckgo", "google"]

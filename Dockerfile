@@ -68,4 +68,18 @@ USER 10001
 ENTRYPOINT ["/usr/bin/tini", "--", "challenge-server"]
 CMD ["0.0.0.0:8080"]
 
+FROM runtime AS browser
+
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends chromium xvfb \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o scour -g scour /home/scour/.config /home/scour/.config/scour
+
+COPY --chown=scour:scour docker/browser.toml /home/scour/.config/scour/config.toml
+
+USER scour
+EXPOSE 7269
+CMD ["--browser"]
+
 FROM runtime AS scour

@@ -1,7 +1,7 @@
 # scour
 
 scour is a local search tool. One daemon asks DuckDuckGo by default. You and your agents use that daemon.
-A person can turn on Bing in a configuration file, and Google with `--browser`.
+A person can turn on Bing in a configuration file, and Google with `--browser` or the `scour:browser` image.
 
 scour is for personal use. Do not run scour as a public instance.
 
@@ -174,6 +174,11 @@ Chrome checks the inspector's Origin against its own loopback address and port.
 
 ## Docker
 
+Two images share one `Dockerfile`. The plain image runs the HTTP engines. The browser image adds Debian Chromium
+and Xvfb for Google and for `name@browser` queries.
+
+### The scour image
+
 1. Build the image from this directory.
 
    ```sh
@@ -186,7 +191,7 @@ Chrome checks the inspector's Origin against its own loopback address and port.
    docker run -d --name scour -p 127.0.0.1:7268:7268 scour
    ```
 
-The image contains the HTTP engines. Google needs Chrome and Xvfb, so this image cannot use it.
+The plain image contains no Chrome and no Xvfb. It cannot use Google or an `@browser` item.
 The image is about 138 MB on x86_64 and 159 MB on arm64.
 Use `http://127.0.0.1:7268` on the host to reach the daemon.
 
@@ -205,18 +210,74 @@ docker cp "$container:/usr/local/bin/scour" .
 docker rm "$container"
 ```
 
-Using `-p 7268:7268` exposes the daemon to the LAN. Other containers on the same Docker network can reach the
-daemon even when the published port uses host loopback. If you run other containers, create a separate network
-with `docker network create scour`. Add `--network scour` before the image name and leave unrelated containers
-off that network.
+### The scour:browser image
 
-Arguments after the image name go to `scour serve`. To use a config file, mount it read-only and pass its path
-inside the container.
+Build the `browser` target. It adds Chromium and Xvfb. The image is about 1.16 GB on x86_64.
+
+```sh
+docker build --target browser -t scour:browser .
+```
+
+Start it with both ports published on host loopback.
+
+```sh
+docker run -d --name scour-browser \
+  -p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269 \
+  scour:browser
+```
+
+The image starts `scour serve --browser`. Its config at `/home/scour/.config/scour/config.toml` enables
+DuckDuckGo and Google. Google is on in this image only. The plain image and the binary keep DuckDuckGo only.
+
+A live Google search used a peak of 514 MiB in the container. The profile used about 6 MiB of `/dev/shm` after a
+browser query, so the default 64 MiB is enough. Chrome runs as user `scour` (UID 10001) with `--no-sandbox`.
+`docker stop` deletes the profile and ends in under 2 s.
+
+### Pass a config file
+
+Arguments after the image name replace the default `--browser`, so include it when you pass a config file.
+Mount the file read-only and pass its path inside the container.
+
+```sh
+docker run -d --name scour-browser \
+  -p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269 \
+  -v "$PWD/config.toml:/etc/scour/config.toml:ro" \
+  scour:browser --config /etc/scour/config.toml --browser
+```
+
+The plain image accepts the same `--config` option.
 
 ```sh
 docker run -d --name scour -p 127.0.0.1:7268:7268 \
   -v "$PWD/config.toml:/etc/scour/config.toml:ro" scour --config /etc/scour/config.toml
 ```
+
+### Use a host profile directory
+
+The browser keeps its temporary profile in `/dev/shm/scour-10001` inside the container. To use a host
+memory-backed directory, create it for UID 10001 and mount it at that path.
+
+```sh
+sudo install -d -o 10001 -g 10001 -m 700 /dev/shm/scour-demo
+docker run -d --name scour-browser \
+  -p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269 \
+  -v /dev/shm/scour-demo:/dev/shm/scour-10001 \
+  scour:browser
+```
+
+The directory must belong to UID 10001. Otherwise the daemon exits with code 1 and says that it is not a
+directory of this user.
+
+### Risks
+
+Never publish port 7269 without `127.0.0.1`. The DevTools port gives full control of the browser to anyone who
+can reach it: they can read pages, cookies and sessions, and they can navigate. `-p 7269:7269` opens it to the
+LAN. `-p 7268:7268` opens the daemon in the same way.
+
+Other containers on the same Docker network can reach the daemon and the DevTools port even when the published
+ports use host loopback. If you run other containers, create a separate network with
+`docker network create scour`. Add `--network scour` before the image name and leave unrelated containers off that
+network.
 
 ## Use MCP
 
