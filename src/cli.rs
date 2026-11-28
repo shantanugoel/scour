@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use url::Url;
 
-use crate::api::{ADDR, EngineState, EngineStatus, SearchResponse, StatusResponse};
+use crate::api::{ADDR, Challenge, EngineState, EngineStatus, SearchResponse, StatusResponse};
 
 const DAEMON_WAIT: Duration = Duration::from_secs(45);
 
@@ -50,6 +50,9 @@ pub async fn status(address: SocketAddr) -> ExitCode {
             "{}: {state} ({}/{} daily){ready}",
             engine.name, engine.daily_count, engine.daily_limit
         );
+    }
+    for challenge in &response.challenges {
+        println!("{}", challenge_line(challenge, now));
     }
     ExitCode::SUCCESS
 }
@@ -108,6 +111,9 @@ fn present(response: &SearchResponse, now: DateTime<Utc>) -> Presented {
             }
         }
     }
+    for challenge in &response.challenges {
+        stderr.push_str(&format!("scour: {}\n", challenge_line(challenge, now)));
+    }
     if !success {
         stdout.clear();
     }
@@ -124,6 +130,14 @@ fn present(response: &SearchResponse, now: DateTime<Utc>) -> Presented {
 
 fn engine_label(engine: &EngineStatus) -> String {
     format!("{}@{}", engine.name, engine.method.name())
+}
+
+fn challenge_line(challenge: &Challenge, now: DateTime<Utc>) -> String {
+    let deadline = deadline_text(Some(&challenge.expires_at), now);
+    format!(
+        "{}: challenge ({}) for a person{deadline}: {}",
+        challenge.engine, challenge.kind, challenge.live_url
+    )
 }
 
 fn state_name(state: EngineState) -> &'static str {
@@ -214,6 +228,7 @@ mod tests {
     #[test]
     fn partial_failure_prints_results_and_summary_to_stdout_and_block_to_stderr() {
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "rust async runtime".to_string(),
             results: vec![ResultItem {
                 url: "https://tokio.rs/".to_string(),
@@ -260,6 +275,7 @@ mod tests {
     #[test]
     fn all_resting_engines_print_only_stderr_and_exit_one() {
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "rust async runtime".to_string(),
             results: Vec::new(),
             engines: vec![
@@ -299,6 +315,7 @@ mod tests {
     #[test]
     fn engine_error_does_not_look_like_ok_or_empty() {
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "x".to_string(),
             results: Vec::new(),
             engines: vec![EngineStatus {
@@ -329,6 +346,7 @@ mod tests {
             (EngineState::ParseFailed, "parse_failed"),
         ] {
             let response = SearchResponse {
+                challenges: Vec::new(),
                 query: "x".to_string(),
                 results: Vec::new(),
                 engines: vec![EngineStatus {
@@ -361,6 +379,7 @@ mod tests {
         let ready_at = "2026-01-01T00:01:01Z";
         let deadline = ready_at.parse::<DateTime<Utc>>().expect("valid deadline");
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "x".to_string(),
             results: Vec::new(),
             engines: vec![EngineStatus {
@@ -396,6 +415,7 @@ mod tests {
     #[test]
     fn empty_answer_prints_empty_not_ok() {
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "x".to_string(),
             results: Vec::new(),
             engines: vec![EngineStatus {
@@ -420,6 +440,7 @@ mod tests {
     #[test]
     fn each_enabled_engine_gets_a_summary_line() {
         let response = SearchResponse {
+            challenges: Vec::new(),
             query: "x".to_string(),
             results: vec![
                 ResultItem {

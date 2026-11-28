@@ -133,10 +133,41 @@ The daemon keeps the temporary profile in `/dev/shm/scour-<uid>`, a memory-backe
 Each Chrome session uses the short run directory `<root>/<pid>-<nanos>` for its profile and `TMPDIR`, because
 Chrome's Unix socket path has a length limit. The daemon deletes everything in the root at start.
 The daemon stops Chrome and Xvfb after 90 minutes without a browser query. Set `[browser] idle_seconds` to
-change this time. A `kill -9` of the daemon also stops Chrome and Xvfb. The next `scour serve --browser`
+change this time. An open challenge keeps Chrome running. A `kill -9` of the daemon also stops Chrome and Xvfb. The next `scour serve --browser`
 deletes the left-over profile before the first query. Stop the daemon with Ctrl-C or SIGTERM to close Chrome
 and Xvfb and delete the temporary profile. The default 64 MiB of `/dev/shm` in Docker is enough; the profile
 used 6.1 MiB after 60 pages.
+
+### Open a Google challenge
+
+If Google sends a reCAPTCHA page, the engine rests and scour keeps the tab open for a person.
+`scour search` prints the live link to stderr, even when the search has no results.
+`scour status` prints the link to stdout without sending an engine request.
+
+`GET /search`, MCP `structuredContent`, and `GET /status` include a `challenges` array. It is empty when no
+matching challenge is open. Search answers include challenges for the requested engines. Status includes all open challenges.
+Each item has these fields.
+
+| Field | Value |
+| --- | --- |
+| `id` | Chrome's DevTools target ID for the tab |
+| `engine` | `google` |
+| `kind` | `recaptcha` |
+| `page_url` | The page URL with only the scheme, host, port and path |
+| `live_url` | The Chrome DevTools inspector link on `127.0.0.1:7269` |
+| `expires_at` | When scour closes the tab, equal to the engine's `ready_at` |
+
+An open challenge uses one of the four query tabs. Chrome also closes the tab if the session ends first.
+
+The link gives full control of the scour Chrome session. Give the link to the person who will use it.
+For a daemon on another machine, run this command on the computer where you will open the link.
+
+```sh
+ssh -L 7269:127.0.0.1:7269 <host>
+```
+
+Open the `live_url` in Chrome on that computer. Keep the link unchanged, with `127.0.0.1` and port `7269`.
+Chrome checks the inspector's Origin against its own loopback address and port.
 
 ## Docker
 
@@ -197,7 +228,8 @@ To add the server to Claude Code:
 claude mcp add --transport http scour http://127.0.0.1:7268/mcp
 ```
 
-The tool description tells the agent that result titles and snippets are untrusted web text.
+The tool description tells the agent that titles and snippets are untrusted web text.
+It tells the agent to give each challenge link to a person and never open it.
 
 The daemon requires exactly one `Host` header with `127.0.0.1` or `localhost`, with any valid port.
 A request can have at most one `Origin` header. If present, it must be `http://127.0.0.1[:port]` or

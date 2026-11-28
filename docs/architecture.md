@@ -27,7 +27,7 @@ flowchart LR
   br -- browser method --> g[Google]
   br -. browser method .-> bing
   br -. browser method .-> ddg
-  d -. challenge, planned .-> sol[Person through the local inspector link, or solver plugin]
+  d -. challenge .-> person[Person through the local inspector link]
 ```
 
 ## Parts
@@ -35,15 +35,15 @@ flowchart LR
 | Part | What it does | Technology | Status |
 | --- | --- | --- | --- |
 | Daemon | Serves the JSON API and MCP on `127.0.0.1:7268` only. One layer rejects every request with a foreign `Host` or `Origin`. | `tokio`, `axum` | built |
-| MCP endpoint | Serves streamable HTTP at `/mcp`. It has one tool, `search(query, engines?)`. The answer carries the `GET /search` JSON as `structuredContent`, the `scour search` text as `content[0].text`, and `isError` when no engine is `ok` or `empty`. The optional `engines` list selects the engines and the method of each engine for one query (refer to "Data → Search result"). The tool description warns that titles and snippets are untrusted web text. Planned: the answer shows the open challenges. | `rmcp` (streamable HTTP, stateless JSON) | built |
+| MCP endpoint | Serves streamable HTTP at `/mcp`. It has one tool, `search(query, engines?)`. The answer carries the `GET /search` JSON as `structuredContent`, the `scour search` text as `content[0].text`, and `isError` when no engine is `ok` or `empty`. The optional `engines` list selects the engines and the method of each engine for one query (refer to "Data → Search result"). The tool description warns that titles and snippets are untrusted web text. The answer shows open challenges for the requested engines. The tool asks the agent to pass each link to a person. | `rmcp` (streamable HTTP, stateless JSON) | built |
 | JSON API and CLI | `scour search "q"` uses `GET /search`. `scour status` uses `GET /status` to read engine health without sending an engine request. `GET /search` accepts the same `engines` list as MCP, and `scour search --engines duckduckgo,bing@http "q"` sends it. | `axum`, `wreq` | built |
 | Parallel search | Starts one task per selected engine in a `JoinSet`. Each task checks its engine's limits before it sends a request. Search reports every engine state in config order and merges the results round-robin. | `tokio` | built |
 | Cascade | Selects the engines and the method of each engine for a query. The engines come from the query `engines` list, or else from all enabled engines. The method of each engine comes from the query, or else from the config. It checks the whole list before it sends any engine request. The cascade sends `browser` engines through the browser tier when `--browser` is set. It never changes the method of an engine after a block, because a browser on the same IP gets the same block. | Rust | built |
-| Engines | Each engine makes the request URL and parses the page. One `Engine` struct holds the name, base URL, profile, supported methods, URL builder and page reader. Each engine is one file with the same shape. There is no `Engine` trait, because a function pointer is enough for the engines. DuckDuckGo is built as the only default engine. It uses `https://html.duckduckgo.com/html/?q=<q>&kl=us-en`, and it reads the target URL from the `uddg=` parameter of each `/l/` redirect link. Bing is built as an opt-in engine. Brave and Mojeek are planned as opt-in engines. Brave gave 7 good answers, then HTTP 429 on paced query 5, so it may need the browser tier. Mojeek has no saved result page. Google is built as a browser-only engine. It uses `https://www.google.com/search?q=<q>&hl=en&pws=0`. A web result URL is the absolute Google `/goto?url=` redirect, because the result page gives no free target URL. A `/url?q=<target>` link uses the plain target, because it costs no extra request. A video card uses its exact `data-curl` URL when that is an http(s) URL on another site. Each result has a `domain` from the host in `<cite>`, and the field is absent when `<cite>` shows only a date or a count. The `/sorry/` page gives `blocked`, and changed result markup gives `parse_failed`. Both methods use the same `request_url` and `read`. The browser method reads the DOM after the page loads. Planned: `profile` becomes optional for browser-only engines, and `read` can give `Page::Challenge(kind)`. `duckduckgo::read` gave `ok` on 3 of 3 pages from headful Chrome (#31). `bing::read` gives `Page::Challenge(cloudflare)` when the CSS selector `#turnstile-widget` matches. That selector was on 4 of 4 Turnstile pages and on 0 of more than 70 other Bing pages (#31). The current `bing::read` gives `empty` on a Turnstile page. A check for the `challenges.cloudflare.com` host is not a marker, because Bing result pages also load it. Not built: a step that opens the home page and types the query, as `openserp` does for Bing. Spike #31 did not test it. | `scraper` | built for DuckDuckGo, Bing and Google |
+| Engines | Each engine makes the request URL and parses the page. One `Engine` struct holds the name, base URL, profile, supported methods, URL builder and page reader. Each engine is one file with the same shape. There is no `Engine` trait, because a function pointer is enough for the engines. DuckDuckGo is built as the only default engine. It uses `https://html.duckduckgo.com/html/?q=<q>&kl=us-en`, and it reads the target URL from the `uddg=` parameter of each `/l/` redirect link. Bing is built as an opt-in engine. Brave and Mojeek are planned as opt-in engines. Brave gave 7 good answers, then HTTP 429 on paced query 5, so it may need the browser tier. Mojeek has no saved result page. Google is built as a browser-only engine. It uses `https://www.google.com/search?q=<q>&hl=en&pws=0`. A web result URL is the absolute Google `/goto?url=` redirect, because the result page gives no free target URL. A `/url?q=<target>` link uses the plain target, because it costs no extra request. A video card uses its exact `data-curl` URL when that is an http(s) URL on another site. Each result has a `domain` from the host in `<cite>`, and the field is absent when `<cite>` shows only a date or a count. The Google reader gives `Page::Challenge("recaptcha")` on the `/sorry/` page. Changed result markup gives `parse_failed`. Both methods use the same `request_url` and `read`. The browser method reads the DOM after the page loads. Planned: `profile` becomes optional for browser-only engines. `duckduckgo::read` gave `ok` on 3 of 3 pages from headful Chrome (#31). Not built: a step that opens the home page and types the query, as `openserp` does for Bing. Spike #31 did not test it. | `scraper` | built for DuckDuckGo, Bing and Google |
 | HTTP tier | Sends the DuckDuckGo and Bing requests with the Chrome TLS profile. Uses IPv4 addresses for hosts it resolves locally. Supports one optional proxy for all engine requests. Google has no HTTP method. | `wreq`, `wreq-util` | built for DuckDuckGo and Bing |
-| Browser tier | Starts one Chrome on Xvfb on the first browser query. Every Chrome request uses one command-line proxy: the config proxy, or a local SOCKS5 forwarder that allows IPv4 only. Each query opens a tab in one shared query context, reads the main document status and rendered HTML, then closes the tab. The CDP port is fixed at `127.0.0.1:7269`. See "Browser lifecycle" below. | `chromiumoxide` 0.9 | built |
+| Browser tier | Starts one Chrome on Xvfb on the first browser query. Every Chrome request uses one command-line proxy: the config proxy, or a local SOCKS5 forwarder that allows IPv4 only. Each query opens a tab in one shared query context, reads the main document status, URL and rendered HTML, then closes the tab unless it holds a challenge. The CDP port is fixed at `127.0.0.1:7269`. See "Browser lifecycle" below. | `chromiumoxide` 0.9 | built |
 | Engine state | Each engine tracks its last state, block rest, pace tokens and rolling 24-hour request count. Both methods of an engine share this state. | Rust, in memory | built for DuckDuckGo, Bing and Google |
-| Challenge queue | Keeps each open CAPTCHA with an ID, a screenshot, a live link and an expiry time. One queue serves every `browser` engine: a Google reCAPTCHA and a Bing Turnstile are both challenges. An engine has at most one open challenge, because the challenge starts a rest and the resting engine opens no tab. The live link is the local Chrome inspector of the challenge tab. The agent passes it to a person. A solver plugin is planned for after the first release. The queue watches the tab for the done signal (refer to "Data"). It removes the challenge on the done signal or at expiry. | Rust; CDP target list | planned |
+| Challenge queue | Keeps one open Google reCAPTCHA per engine with its ID, live link and expiry time. The agent passes the link to a person. The tab closes at `expires_at = ready_at`, and the challenge leaves the queue. Session teardown clears the queue. The done signal is planned (#47). Bing Turnstile is in the Backlog (#53). | Rust, in memory | built for Google |
 | Fixtures and canary | Saved DuckDuckGo, Bing and Google pages test the parsers. The Google fixtures are `fixtures/google/results.html` (the #15 page from more than 3 hours after a solve, 8 results), `web-results.html` (the #37 page, 10 results) and `sorry.html`. Planned: `scour canary` sends one query to each engine and prints its health. Also planned: the headful Bing result and Turnstile pages from spike #31 (`fixture-bing-results.html`, `fixture-bing-turnstile.html`). The #31 saver removed inline `<script>` text, so the Turnstile marker test also uses an unchanged #14 result page (`bing-bing-headful-01.html`). | Rust tests | built for DuckDuckGo, Bing and Google |
 | Packaging | The `scour` image runs the HTTP engines and is about 138 MB on x86_64 and 159 MB on arm64. The planned `scour:browser` image adds Chromium and Xvfb. The installed Chromium of the browser spike is 437 MB. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. | Docker, static musl binary | `scour` built for x86_64 and arm64, `scour:browser` planned |
 
@@ -61,7 +61,9 @@ flowchart LR
   It reserves the display with `/tmp/.X<n>-lock`. Xvfb uses `-displayfd` to report readiness.
 - The daemon reads the CDP WebSocket URL from Chrome's stderr and discards the rest of stderr.
   Chrome must announce the fixed endpoint at `127.0.0.1:7269`.
-  Omitting `--remote-allow-origins` keeps Chrome's default Origin checks.
+  With no `--remote-allow-origins` flag, Chromium 157 accepts a WebSocket with the inspector's Origin,
+  `http://127.0.0.1:7269`. An Origin with `localhost`, a different port, another host or HTTPS gets HTTP 403.
+  Chrome checks its listen address. The flag would add to the set of accepted Origins.
 - Query tabs share one CDP browser context. Its cache, history, cookies and storage stay in memory.
   Chrome starts with a temporary profile and a blank tab. Its `TMPDIR` is inside the run directory.
 - One supervisor task for each Chrome session ends the session when Chrome exits or when
@@ -80,6 +82,7 @@ flowchart LR
   session is gone, so a new start never overlaps it.
 - The daemon allows four query tabs (`TABS = 4`). This fits the default burst of three requests.
   In the local Chromium measurements, four tabs used 396 MiB on the saved fixture and 733 MiB on the heavy fixture.
+  A challenge keeps one permit and keeps the session busy for up to four hours. Other queries share the other permits.
   Eight tabs used over 1 GiB on the heavy fixture. A close task keeps the tab permit until the CDP command returns.
   A successful reply means Chrome accepted the close. The page can remain visible in CDP while Chrome closes it.
 - Shutdown aborts any start in progress and waits for its process and profile cleanup.
@@ -144,8 +147,8 @@ result link and downloads no file, so this costs nothing.
   `method` is `http` or `browser`, as used by the query.
   `engines[].error` is present only when the state is `error`. `engines[].ready_at` is present for `blocked`
   and `limited`. It is an RFC 3339 UTC
-  timestamp to the second. A missing `q`, or a query of only spaces, returns HTTP 400. `challenges[]` is
-  planned. The field names are the same as in SearXNG, so the format is familiar. We do not promise SearXNG
+  timestamp to the second. A missing `q`, or a query of only spaces, returns HTTP 400. `challenges[]` lists open
+  challenges for the engines in the answer. The field names are the same as in SearXNG, so the format is familiar. We do not promise SearXNG
   compatibility, and we copy no SearXNG code (AGPL). The API ignores other parameters, so a client that sends
   `format=json` still works.
   - An optional `engines` list selects the engines for one query: `engines=duckduckgo,bing@http` in
@@ -168,7 +171,8 @@ result link and downloads no file, so this costs nothing.
   and `error` to stderr. Each summary line starts with `name@method`, for example `duckduckgo@http: ok`.
   If no engine returns `ok` or `empty`, stdout is empty and the CLI exits with code 1.
   Both methods use the same states. For `browser`, the HTTP status comes from the tab's main document.
-  Planned: a `Page::Challenge` gives `blocked`, starts the rest, and opens a challenge.
+  The browser page reader checks for `Page::Challenge` before the HTTP 403 or 429 rule.
+  A challenge gives `blocked`, starts the rest, and keeps its tab open.
 - **Rest.** The first block starts a 10-minute rest by default. Each consecutive block doubles that duration, up to 4 hours.
   An `ok` response clears rest and resets the count. An `empty`, `parse_failed` or `error` response leaves both unchanged.
   A monotonic clock controls when the next request can go out. The daemon stores a wall-clock deadline for each rest window.
@@ -220,25 +224,21 @@ result link and downloads no file, so this costs nothing.
   `{"error":"the Host or Origin is not local"}`. The guard stops a web page from reaching the daemon through a
   name that points at `127.0.0.1` (DNS rebinding). `rmcp` also checks the `Host` by default; our layer runs first
   and answers in the same way on every route.
-- **Challenge.** This shape is planned: `{id, engine, kind, page_url, live_url, expires_at}`. A screenshot is not in the shape, because only a solver plugin would use it.
-  `kind` is `recaptcha`, `cloudflare` or `unknown`. A Bing Turnstile challenge has the kind `cloudflare`.
-  - `live_url` is the local Chrome inspector of the challenge tab:
-    `http://127.0.0.1:<port>/devtools/inspector.html?ws=127.0.0.1:<port>/devtools/page/<id>`. `<port>` is the CDP
-    port, and `<id>` is the CDP target ID of the tab.
-  - A person on another computer opens the link through `ssh -L <port>:127.0.0.1:<port> <host>`. The port number
-    must be the same on both ends, because the link contains it.
-  - An open reCAPTCHA widget expired approximately 2 minutes after a click, on a demo page. How long an unclicked
-    Google `/sorry/` page stays solvable is not measured. Milestone 2 sets `expires_at` from a measurement.
-  - The done signal for Google is the `GOOGLE_ABUSE_EXEMPTION` cookie, or a Google `/search` result page in the
-    tab, at the solve. The cookie expired 2h55m after the solve in spike #15, and the session still gave results,
-    so the cookie is not a sign of the session life. A URL that is no longer `/sorry/` is not enough,
-    because the tab can go to a wrong page.
-  - For another engine, the done signal is a page in the tab that the engine `read` gives as results or `empty`.
-    For Bing, the owner cleared Turnstile through the live link in 10 s (#31). The widget left the page, the tab
-    URL stayed `/search?q=...`, and `bing::read` gave results. Bing set no Cloudflare cookie, so `expires_at` of a
-    Bing challenge has no cookie to come from. Milestone 2 sets it.
-  - After the done signal, the challenge leaves `challenges[]`, and the rest of that engine ends. The agent calls
-    `search` again, and the browser session gives results.
+- **Challenge.** Each item has `{id, engine, kind, page_url, live_url, expires_at}`. Google uses `recaptcha` for
+  `kind`. A search answer and `/status` include an empty array when there are no challenges to report.
+  `/status` reads the queue without waiting for browser startup or sending a request to an engine.
+  - `page_url` keeps only the scheme, host, port and path. Google's `continue` and `q` parameters can hold the
+    search query and an IP token.
+  - `live_url` is the local Chrome inspector of the challenge tab.
+    `http://127.0.0.1:<port>/devtools/inspector.html?ws=127.0.0.1:<port>/devtools/page/<id>` uses Chrome's
+    CDP port and the tab's target ID. The CLI prints it to stderr for searches and to stdout for status.
+  - To open the link from another computer, run `ssh -L 7269:127.0.0.1:7269 <host>`. Then open the link
+    unchanged. Chrome requires the numeric loopback address and the same port.
+  - `expires_at` equals the engine's `ready_at`. At expiry, the daemon removes the challenge and closes the tab.
+    A second search during rest returns the existing challenge. If two searches in flight hit a challenge,
+    the daemon holds the first tab, closes the second, and extends the first challenge to the new `ready_at`.
+  - Planned (#47): watch for the `GOOGLE_ABUSE_EXEMPTION` cookie or a Google result page in the tab.
+    When either appears, remove the challenge and end the rest.
 - **Configuration.** One TOML file holds the enabled engines. The default path is `$XDG_CONFIG_HOME/scour/config.toml`,
   or `$HOME/.config/scour/config.toml`. The `engines` key is a list; it defaults to `["duckduckgo"]`, and a person
   can add `bing`, and `google` with the browser. `scour serve --config <path>` reads another file. Invalid TOML stops the daemon with exit code 1.
@@ -356,12 +356,12 @@ result link and downloads no file, so this costs nothing.
   4. Most models refuse to solve CAPTCHAs, and a reCAPTCHA grid needs many rounds of clicks, not one text answer.
 - **The local Chrome inspector as the live link.** The owner solved a Google reCAPTCHA through it in 26 s, from
   another computer through an SSH tunnel. The same session then gave Google results on 5 of 5 searches. The link
-  gives full control of the browser (`Runtime.evaluate`, `Network.getCookies`, `Page.navigate`), so it stays on
-  `127.0.0.1`. A person on another computer uses an SSH tunnel.
+  gives full control of the browser, so it stays on `127.0.0.1`. A person on another computer uses an SSH tunnel.
   - We did not use the appspot `devtoolsFrontendUrl` that Chrome gives, because its socket closes and the page does
     not show.
   - We did not build a screencast page in the daemon. The inspector is sufficient, and a screencast page that
     connects to the CDP socket gives the same full control.
+  - The challenge queue has its own lock. This lets status respond while the browser state lock is held during startup.
 - **The done signal from the cookie or the result page.** The `GOOGLE_ABUSE_EXEMPTION` cookie and a Google `/search`
   result page show that Google accepted the solve. We did not use "the URL left `/sorry/`" alone, because a person
   can move the tab to a wrong page, and that would look like a solve.

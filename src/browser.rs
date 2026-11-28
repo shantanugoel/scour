@@ -16,14 +16,16 @@ use chromiumoxide::detection::{DetectionOptions, default_executable};
 use chromiumoxide::error::CdpError;
 use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::{Browser as CdpBrowser, Page};
+use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use serde::Deserialize;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
-use url::Url;
+use url::{Position, Url};
 
-use crate::search::TIMEOUT;
+use crate::api::Challenge;
+use crate::search::{TIMEOUT, format_deadline};
 use crate::socks::Forwarder;
 
 pub const CDP_PORT: u16 = 7269;
@@ -57,6 +59,7 @@ impl BrowserSettings {
 pub struct Rendered {
     pub status: u16,
     pub html: String,
+    pub url: String,
 }
 
 pub struct Browser {
@@ -64,6 +67,7 @@ pub struct Browser {
     idle: Duration,
     proxy: Option<Url>,
     state: Arc<Mutex<State>>,
+    challenges: Arc<SyncMutex<Challenges>>,
     tabs: Arc<Semaphore>,
     starts: SyncMutex<Option<JoinSet<()>>>,
     // Drop the browser state before the root lock, so a new daemon cannot clean under a teardown.
@@ -77,6 +81,7 @@ enum State {
 }
 
 struct Session {
+    _challenges: ChallengeGuard,
     // Dropping this aborts the supervisor and the CDP handler.
     _supervisor: JoinSet<()>,
     cdp: Arc<CdpBrowser>,
@@ -86,6 +91,29 @@ struct Session {
     _dir: RunDir,
     _xvfb: Group,
     _display: DisplayLock,
+}
+
+#[derive(Default)]
+struct Challenges {
+    session: Weak<CdpBrowser>,
+    port: u16,
+    open: Vec<Held>,
+}
+
+struct Held {
+    page: OpenPage,
+    until: Instant,
+    row: Challenge,
+}
+
+struct ChallengeGuard(Arc<SyncMutex<Challenges>>);
+
+impl Drop for ChallengeGuard {
+    fn drop(&mut self) {
+        let mut challenges = self.0.lock().expect("browser challenges");
+        challenges.open.clear();
+        challenges.session = Weak::new();
+    }
 }
 
 impl Browser {
@@ -100,6 +128,7 @@ impl Browser {
             idle,
             proxy,
             state: Arc::new(Mutex::new(State::Idle)),
+            challenges: Arc::default(),
             tabs: Arc::new(Semaphore::new(TABS)),
             starts: SyncMutex::new(Some(JoinSet::new())),
             root: Arc::new(root),
@@ -242,13 +271,14 @@ impl Browser {
         while starts.try_join_next().is_some() {}
         let settings = self.settings.clone();
         let weak_state = Arc::downgrade(&self.state);
+        let challenges = self.challenges.clone();
         let idle = self.idle;
         let proxy = self.proxy.clone();
         let root = self.root.clone();
         let (send, receive) = oneshot::channel();
         starts.spawn(async move {
             let _root = root;
-            let result = Session::start(&settings, weak_state, idle, proxy.as_ref())
+            let result = Session::start(&settings, weak_state, challenges, idle, proxy.as_ref())
                 .await
                 .map(|session| {
                     let cdp = session.cdp.clone();
@@ -261,12 +291,97 @@ impl Browser {
         Ok(receive)
     }
 
+    pub fn hold(
+        &self,
+        mut tab: Tab,
+        engine: &'static str,
+        kind: &'static str,
+        href: &str,
+        rest: Option<(Instant, DateTime<Utc>)>,
+    ) {
+        let Some((until, ready_at)) = rest else {
+            return;
+        };
+        let Ok(url) = Url::parse(href) else { return };
+        if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+            return;
+        }
+        let page = tab.open.as_ref().expect("open tab");
+        let mut challenges = self.challenges.lock().expect("browser challenges");
+        if !Weak::ptr_eq(&challenges.session, &Arc::downgrade(&page.cdp)) {
+            return;
+        }
+        let expires_at = format_deadline(ready_at);
+        if let Some(held) = challenges
+            .open
+            .iter_mut()
+            .find(|held| held.row.engine == engine)
+        {
+            held.until = until;
+            held.row.expires_at = expires_at;
+            return;
+        }
+
+        let id = page.page.target_id().inner().clone();
+        let address = format!("127.0.0.1:{}", challenges.port);
+        let row = Challenge {
+            live_url: format!(
+                "http://{address}/devtools/inspector.html?ws={address}/devtools/page/{id}"
+            ),
+            id: id.clone(),
+            engine: engine.to_owned(),
+            kind: kind.to_owned(),
+            page_url: format!(
+                "{}://{}",
+                url.scheme(),
+                &url[Position::BeforeHost..Position::AfterPath]
+            ),
+            expires_at,
+        };
+        challenges.open.push(Held {
+            page: tab.open.take().expect("open tab"),
+            until,
+            row,
+        });
+        tokio::spawn(expire(Arc::downgrade(&self.challenges), id));
+    }
+
+    pub fn challenges(&self) -> Vec<Challenge> {
+        self.challenges
+            .lock()
+            .expect("browser challenges")
+            .open
+            .iter()
+            .map(|held| held.row.clone())
+            .collect()
+    }
+
     pub async fn stop(&self) {
         let starts = self.starts.lock().expect("browser starts").take();
         if let Some(mut starts) = starts {
             starts.shutdown().await;
         }
         end(self.state.clone().lock_owned().await, State::Stopped).await;
+    }
+}
+
+async fn expire(list: Weak<SyncMutex<Challenges>>, id: String) {
+    loop {
+        let until = {
+            let Some(list) = list.upgrade() else { return };
+            let mut challenges = list.lock().expect("browser challenges");
+            // Use the target ID so a timer from an ended session cannot remove a new tab.
+            let Some(index) = challenges.open.iter().position(|held| held.row.id == id) else {
+                return;
+            };
+            let until = challenges.open[index].until;
+            if Instant::now() >= until {
+                challenges.open.remove(index).page.close();
+                return;
+            }
+            until
+        };
+        sleep_until(until).await;
     }
 }
 
@@ -321,7 +436,7 @@ impl OpenPage {
 }
 
 impl Tab {
-    pub async fn render(mut self, url: &Url) -> Result<Rendered, String> {
+    pub async fn render(&mut self, url: &Url) -> Result<Rendered, String> {
         let host = url.host_str().unwrap_or("the engine");
         let slow = || page_timeout_error(url, self.page_timeout);
         let cdp_error = |err| match err {
@@ -329,7 +444,7 @@ impl Tab {
             _ => LOST_CHROME.into(),
         };
         let page = &self.open.as_ref().expect("open tab").page;
-        let rendered = timeout_at(self.page_deadline, async {
+        timeout_at(self.page_deadline, async {
             if Instant::now() >= self.page_deadline {
                 return Err(slow());
             }
@@ -337,18 +452,23 @@ impl Tab {
                 CdpError::ChromeMessage(text) => connect_error(&text, host, self.proxied),
                 _ => cdp_error(err),
             })?;
-            let snapshot = page.evaluate(r#"({status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, html: document.documentElement?.outerHTML ?? ""})"#)
+            let snapshot = page.evaluate(r#"({status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, html: document.documentElement?.outerHTML ?? "", url: location.href})"#)
                 .await.map_err(cdp_error)?;
             snapshot.into_value().map_err(|_| "cannot read Chrome's rendered page".to_string())
-        }).await;
+        }).await.map_err(|_| slow())?
+    }
+
+    pub async fn close(mut self) -> Result<(), OpenTabError> {
         let closed = self.open.take().expect("open tab").close();
-        let rendered = rendered.map_err(|_| slow())??;
+        let slow = || OpenTabError::PageTimeout(self.page_timeout);
         timeout_at(self.deadline, closed)
             .await
             .map_err(|_| slow())?
             .map_err(|_| LOST_CHROME)?
-            .map_err(cdp_error)?;
-        Ok(rendered)
+            .map_err(|err| match err {
+                CdpError::Timeout => slow(),
+                _ => LOST_CHROME.into(),
+            })
     }
 }
 
@@ -373,6 +493,7 @@ impl Session {
     async fn start(
         settings: &BrowserSettings,
         state: Weak<Mutex<State>>,
+        challenges: Arc<SyncMutex<Challenges>>,
         idle: Duration,
         proxy: Option<&Url>,
     ) -> Result<Self, String> {
@@ -481,11 +602,17 @@ impl Session {
             ]);
         chrome = Group::spawn(&mut command, libc::SIGKILL)
             .map_err(|err| format!("cannot start Chrome: {err}"))?;
-        let (cdp, handler) = connect(&mut chrome.0, port, deadline).await?;
+        let (cdp, handler, port) = connect(&mut chrome.0, port, deadline).await?;
         let cdp = Arc::new(cdp);
         let mut supervisor = JoinSet::new();
         supervisor.spawn(supervise(state, Arc::downgrade(&cdp), handler, idle));
+        {
+            let mut challenges = challenges.lock().expect("browser challenges");
+            challenges.session = Arc::downgrade(&cdp);
+            challenges.port = port;
+        }
         Ok(Self {
+            _challenges: ChallengeGuard(challenges),
             _supervisor: supervisor,
             cdp,
             last_used: Instant::now(),
@@ -498,7 +625,7 @@ impl Session {
     }
 
     fn busy(&self) -> bool {
-        // A query holds a clone for as long as it uses the browser.
+        // Queries and open challenge tabs hold a clone while they use the browser.
         Arc::strong_count(&self.cdp) > 1
     }
 
@@ -573,7 +700,6 @@ async fn supervise(
             match &*state {
                 State::Running(session) if Weak::ptr_eq(&cdp, &Arc::downgrade(&session.cdp)) => {
                     if session.busy() {
-                        // A query holds the CDP client. Check again after another idle time.
                         Instant::now() + idle
                     } else {
                         session.last_used + idle
@@ -752,7 +878,7 @@ async fn connect(
     chrome: &mut Child,
     port: u16,
     deadline: Instant,
-) -> Result<(CdpBrowser, JoinSet<()>), String> {
+) -> Result<(CdpBrowser, JoinSet<()>, u16), String> {
     let mut stderr = BufReader::new(chrome.stderr.take().expect("Chrome stderr pipe"));
     let (send, receive) = oneshot::channel();
     thread::Builder::new()
@@ -827,7 +953,7 @@ async fn connect(
         .ok()
         .and_then(Result::ok)
         .ok_or("cannot create the query context in Chrome")?;
-    Ok((cdp, handler))
+    Ok((cdp, handler, address.port()))
 }
 
 struct Group(Child, libc::c_int);

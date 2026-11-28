@@ -25,7 +25,7 @@ fn read(_status: u16, body: &str) -> Page {
     let document = scraper::Html::parse_document(body);
     let challenge = selector("form#captcha-form, #recaptcha.g-recaptcha");
     if document.select(&challenge).next().is_some() {
-        return Page::Blocked;
+        return Page::Challenge("recaptcha");
     }
 
     let hits = parse(&document);
@@ -279,11 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn saved_sorry_page_is_blocked_for_any_status() {
+    fn saved_sorry_page_is_a_recaptcha_challenge() {
         for status in [429, 200] {
             assert_eq!(
                 (ENGINE.read)(status, SORRY_PAGE),
-                Page::Blocked,
+                Page::Challenge("recaptcha"),
                 "HTTP {status}"
             );
         }

@@ -83,6 +83,7 @@ pub enum Page {
     Results(Vec<Hit>),
     Empty,
     Blocked,
+    Challenge(&'static str),
     ParseFailed,
 }
 
