@@ -634,7 +634,15 @@ impl Session {
         let mut command = Command::new(executable);
         command
             .env("DISPLAY", display)
+            // Chrome's crash dumps, NSS database and font cache must stay in the run directory.
+            .env("HOME", dir.join("home"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("XDG_DATA_HOME", dir.join("data"))
             .env("TMPDIR", dir.join("tmp"))
+            // Either variable moves the crash database outside the run directory.
+            .env_remove("CHROME_CONFIG_HOME")
+            .env_remove("BREAKPAD_DUMP_LOCATION")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("XAUTHORITY")
             .stdout(Stdio::null())
@@ -1096,6 +1104,9 @@ impl RunDir {
             ));
         }
         fs::create_dir(&tmp).map_err(failed)?;
+        for name in ["home", "config", "cache", "data"] {
+            fs::create_dir(dir.0.join(name)).map_err(failed)?;
+        }
         Ok(dir)
     }
 }

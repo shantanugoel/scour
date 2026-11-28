@@ -55,8 +55,9 @@ flowchart LR
   Start-up cleanup removes each run directory from a dead daemon and each `/tmp/.X<n>-lock` whose content is that
   daemon's PID. It never removes an X socket or another process's X lock. The root must be a real directory of
   this user, because the cleanup deletes every entry.
-- A run directory is `<root>/<pid>-<nanos>/`. It holds `display`, `profile/` and `tmp/`. The short path leaves
-  room for Chrome's process-singleton socket under the kernel's Unix socket limit.
+- A run directory is `<root>/<pid>-<nanos>/`. It holds `display`, `profile/`, `tmp/`, `home/`, `config/`,
+  `cache/` and `data/`. The short path leaves room for Chrome's process-singleton socket under the kernel's
+  Unix socket limit.
 - The daemon chooses an X display that has neither a file socket nor a Linux abstract socket.
   It reserves the display with `/tmp/.X<n>-lock`. Xvfb uses `-displayfd` to report readiness.
 - The daemon reads the CDP WebSocket URL from Chrome's stderr and discards the rest of stderr.
@@ -65,7 +66,12 @@ flowchart LR
   `http://127.0.0.1:7269`. An Origin with `localhost`, a different port, another host or HTTPS gets HTTP 403.
   Chrome checks its listen address. The flag would add to the set of accepted Origins.
 - Query tabs share one CDP browser context. Its cache, history, cookies and storage stay in memory.
-  Chrome starts with a temporary profile and a blank tab. Its `TMPDIR` is inside the run directory.
+  Chrome starts with a temporary profile and a blank tab. Its `TMPDIR`, `HOME`, `XDG_CONFIG_HOME`,
+  `XDG_CACHE_HOME` and `XDG_DATA_HOME` are in the run directory. Thus its crash dumps, NSS database and font
+  cache stay in the run directory, and deleting that directory deletes them. The daemon removes
+  `CHROME_CONFIG_HOME` and `BREAKPAD_DUMP_LOCATION` from Chrome's environment, because either variable moves
+  the crash database outside the run directory. Crash reporting stays on. `--disable-breakpad` does not stop
+  crashpad on Chromium 157. `--disable-crashpad-for-testing` does, but it is a testing switch.
 - One supervisor task for each Chrome session ends the session when Chrome exits or when
   `[browser] idle_seconds` passes without a browser query or a solve. The default is 5400 seconds (90 minutes).
   The range is 1 to 86400. A query or open challenge holds the CDP client and keeps the session busy.

@@ -194,7 +194,9 @@ Chrome starts on the first browser query. Its DevTools port is fixed at `127.0.0
 A user-supplied Chrome DevTools URL is planned. HTTP and browser queries share the engine's limits and rest.
 The daemon keeps the temporary profile in `/dev/shm/scour-<uid>`, a memory-backed directory with mode `0700`.
 Each Chrome session uses the short run directory `<root>/<pid>-<nanos>` for its profile and `TMPDIR`, because
-Chrome's Unix socket path has a length limit. The daemon deletes everything in the root at start.
+Chrome's Unix socket path has a length limit. It uses the same directory for its `HOME` and XDG directories.
+This keeps Chrome's crash dumps, NSS database and font cache in the directory that the daemon deletes. The
+daemon deletes everything in the root at start.
 The daemon stops Chrome and Xvfb after 90 minutes without a browser query or a successful challenge solve.
 Set `[browser] idle_seconds` to change this time. An open challenge keeps Chrome running.
 A `kill -9` of the daemon also stops Chrome and Xvfb. The next `scour serve --browser`
