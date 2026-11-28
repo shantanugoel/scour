@@ -19,6 +19,7 @@ pub struct SearchResponse {
     pub query: String,
     pub results: Vec<ResultItem>,
     pub engines: Vec<EngineStatus>,
+    pub challenges: Vec<Challenge>,
 }
 
 impl SearchResponse {
@@ -67,6 +68,17 @@ pub struct EngineStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusResponse {
     pub engines: Vec<EngineHealth>,
+    pub challenges: Vec<Challenge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    pub id: String,
+    pub engine: String,
+    pub kind: String,
+    pub page_url: String,
+    pub live_url: String,
+    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,7 +473,7 @@ bing = "{engine_base}"
             serde_json::json!({"engines": [
                 {"name": "duckduckgo", "last_state": null, "daily_count": 0, "daily_limit": 2},
                 {"name": "bing", "last_state": null, "daily_count": 0, "daily_limit": 2}
-            ]})
+            ], "challenges": []})
         );
         for (state, count) in [(EngineState::Ok, 1), (EngineState::Limited, 1)] {
             let response = search_json(base, "burst").await;
@@ -523,7 +535,7 @@ bing = "{engine_base}"
             status_json(address).await,
             serde_json::json!({"engines": [{
                 "name": "duckduckgo", "last_state": null, "daily_count": 0, "daily_limit": 100
-            }]})
+            }], "challenges": []})
         );
         assert_eq!(requests.load(Ordering::SeqCst), 0);
 
@@ -789,6 +801,7 @@ bing = "{engine_base}"
         assert_eq!(schema["required"], serde_json::json!(["query"]));
         let description = tools[0]["description"].as_str().expect("description");
         assert!(description.contains("untrusted"));
+        assert!(description.contains("give its `live_url` to a person and never open it"));
 
         let mut reference = search_json(base, "rust async runtime").await;
         assert_eq!(reference.engines[0].daily_count, 1);

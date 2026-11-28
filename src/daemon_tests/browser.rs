@@ -11,16 +11,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_tungstenite::tokio::{accept_async, connect_async};
+use async_tungstenite::tungstenite::{Error as WebSocketError, client::IntoClientRequest};
 use axum::Router;
 use axum::extract::Query;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures::StreamExt;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{Barrier, Mutex};
 use tokio::time::{Instant, sleep, timeout};
 use url::Url;
 
@@ -116,7 +117,7 @@ async fn a_full_browser_returns_an_error_at_the_tab_wait_deadline() {
         let mut url = url.clone();
         url.query_pairs_mut().append_pair("tab", &index.to_string());
         async move {
-            let tab = browser
+            let mut tab = browser
                 .open_tab(Instant::now() + Duration::from_secs(20))
                 .await
                 .unwrap_or_else(|error| panic!("{}", error.message(&url)));
@@ -623,42 +624,33 @@ async fn chrome_start_failures_name_the_cause_and_release_resources() {
 }
 
 #[tokio::test]
-async fn google_goes_through_the_browser_and_its_sorry_page_starts_a_rest() {
+async fn google_opens_a_live_challenge_until_its_rest_ends() {
+    const CLI_ADDRESS: &str = "SCOUR_TEST_CHALLENGE_CLI_ADDRESS";
+    const CLI_STATUS: &str = "SCOUR_TEST_CHALLENGE_CLI_STATUS";
+    const TEST: &str = "daemon_tests::browser::google_opens_a_live_challenge_until_its_rest_ends";
+    if let Ok(address) = std::env::var(CLI_ADDRESS) {
+        let address = address.parse().unwrap();
+        let code = if std::env::var_os(CLI_STATUS).is_some() {
+            cli::status(address).await
+        } else {
+            cli::search(address, QUERY, None).await
+        };
+        std::process::exit(i32::from(code != ExitCode::SUCCESS));
+    }
+
     let _displays = DISPLAYS.lock().await;
-    let searches = Arc::new(AtomicUsize::new(0));
-    let count = searches.clone();
-    let engine = serve(
-        Router::new()
-            .route(
-                "/search",
-                get(move || {
-                    let first = count.fetch_add(1, Ordering::SeqCst) == 0;
-                    async move {
-                        if first {
-                            Html(include_str!("../../fixtures/google/results.html")).into_response()
-                        } else {
-                            // Google sends a blocked search to its /sorry/ page.
-                            (
-                                StatusCode::FOUND,
-                                [(header::LOCATION, "/sorry/index?continue=REDACTED")],
-                            )
-                                .into_response()
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/sorry/index",
-                get(|| async {
-                    (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        Html(include_str!("../../fixtures/google/sorry.html")),
-                    )
-                }),
-            ),
+    let fixture = challenge_server(true, None).await;
+    let mut daemon = TestDaemon::start_url(
+        'g',
+        "google",
+        format!("http://{}", fixture.address),
+        StartOptions {
+            idle: Some(2),
+            extra: Some("[testing]\nrest_seconds = 8"),
+            ..Default::default()
+        },
     )
     .await;
-    let mut daemon = TestDaemon::start('g', "google", engine, 0, None).await;
 
     let found = daemon.search(None).await;
     assert_eq!(found.engines[0].name, "google", "{found:?}");
@@ -676,17 +668,343 @@ async fn google_goes_through_the_browser_and_its_sorry_page_starts_a_rest() {
     );
     assert_eq!(found.results[2].domain.as_deref(), Some("www.facebook.com"));
 
-    let blocked = daemon.search(None).await;
+    let client = local_client();
+    let base = format!("http://{}", daemon.address);
+    let search_url = format!("{base}/search?q={QUERY}");
+    let empty = local_json(&client, &format!("{base}/status")).await;
+    let blocked = local_json(&client, &search_url).await;
+    let challenge = only_challenge(&blocked);
+    assert_eq!(empty["challenges"], serde_json::json!([]));
+    assert_eq!(blocked["engines"][0]["state"], "blocked");
+    assert_eq!(blocked["results"], serde_json::json!([]));
+    let id = challenge["id"].as_str().unwrap();
+    assert_eq!(challenge["engine"], "google");
+    assert_eq!(challenge["kind"], "recaptcha");
     assert_eq!(
-        blocked.engines[0].state,
-        EngineState::Blocked,
-        "{blocked:?}"
+        challenge["page_url"],
+        format!("http://{}/sorry/index", fixture.address)
     );
-    assert!(blocked.engines[0].ready_at.is_some(), "{blocked:?}");
-    assert!(blocked.results.is_empty(), "{blocked:?}");
-    assert_eq!(searches.load(Ordering::SeqCst), 2);
+    let expires_at = challenge["expires_at"].as_str().unwrap();
+    assert_eq!(
+        expires_at,
+        blocked["engines"][0]["ready_at"].as_str().unwrap()
+    );
+
+    let status_url = format!("{base}/status");
+    let status = local_json(&client, &status_url).await;
+    assert_eq!(only_challenge(&status), challenge);
+    assert_eq!(status["engines"][0]["ready_at"], expires_at);
+    assert_eq!(fixture.searches.load(Ordering::SeqCst), 2);
+
+    let call: Value = client
+        .post(format!("{base}/mcp"))
+        .header("accept", "application/json, text/event-stream")
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "search", "arguments": {"query": QUERY}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let live_url = challenge["live_url"].as_str().unwrap();
+    let line = format!("google: challenge (recaptcha) for a person until {expires_at}");
+    let assert_line = |text: &str, prefix: &str| {
+        assert!(
+            text.lines().any(|item| item.starts_with(prefix)
+                && item.trim_start_matches(prefix).starts_with(&line)
+                && item.ends_with(live_url)),
+            "{text}"
+        );
+    };
+    let result = &call["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(only_challenge(&result["structuredContent"]), challenge);
+    assert_line(result["content"][0]["text"].as_str().unwrap(), "scour: ");
+
+    for status in [false, true] {
+        let address = daemon.address;
+        let output = tokio::task::spawn_blocking(move || {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", TEST, "--quiet", "--nocapture"])
+                .env(CLI_ADDRESS, address.to_string());
+            if status {
+                child.env(CLI_STATUS, "1");
+            }
+            child.output().unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(!status)));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if status {
+            assert_line(&stdout, "");
+            assert!(stderr.is_empty(), "{stderr}");
+        } else {
+            assert_eq!(stdout.trim(), "running 1 test", "{stdout:?}");
+            assert_line(&stderr, "scour: ");
+        }
+    }
+
+    let (port, _) = daemon.devtools_address();
+    let cdp = format!("127.0.0.1:{port}");
+    assert_eq!(
+        live_url,
+        format!("http://{cdp}/devtools/inspector.html?ws={cdp}/devtools/page/{id}")
+    );
+    assert_eq!(client.get(live_url).send().await.unwrap().status(), 200);
+    let origin_status = |origin: String| {
+        let mut request = format!("ws://{cdp}/devtools/page/{id}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", origin.parse().unwrap());
+        async move {
+            match connect_async(request).await {
+                Ok((socket, response)) => {
+                    drop(socket);
+                    response.status().as_u16()
+                }
+                Err(WebSocketError::Http(response)) => response.status().as_u16(),
+                Err(error) => panic!("DevTools WebSocket: {error}"),
+            }
+        }
+    };
+    assert_eq!(origin_status(format!("http://{cdp}")).await, 101);
+    assert_eq!(origin_status(format!("http://localhost:{port}")).await, 403);
+
+    let again = local_json(&client, &search_url).await;
+    assert_eq!(only_challenge(&again), challenge);
+    assert_eq!(fixture.searches.load(Ordering::SeqCst), 2);
+    let run = daemon.run_dir();
+    let (_, group, display, xvfb) = browser_process(&run);
+    sleep(Duration::from_secs(3)).await;
+    assert!(run.exists(), "Chrome stopped during the rest");
+    assert_eq!(
+        only_challenge(&local_json(&client, &status_url).await),
+        challenge
+    );
+
+    let targets_url = format!("http://{cdp}/json/list");
+    let has_target = |targets: Value| {
+        targets
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| target["id"] == id)
+    };
+    assert!(has_target(local_json(&client, &targets_url).await));
+    let remaining = (chrono::DateTime::parse_from_rfc3339(expires_at)
+        .unwrap()
+        .to_utc()
+        - chrono::Utc::now())
+    .to_std()
+    .unwrap_or_default();
+    timeout(remaining + Duration::from_secs(2), async {
+        loop {
+            let status = local_json(&client, &status_url).await;
+            if status["challenges"] == serde_json::json!([])
+                && !has_target(local_json(&client, &targets_url).await)
+            {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the challenge and its target should expire");
+    wait_stopped(group, xvfb, &display).await;
+    assert!(!run.exists(), "the idle stop should remove the profile");
+    assert_eq!(fixture.inputs.load(Ordering::SeqCst), 0);
     daemon.stop(libc::SIGTERM).await;
     daemon.assert_empty_root();
+}
+
+#[tokio::test]
+async fn concurrent_google_blocks_keep_one_challenge_and_extend_its_rest() {
+    let _displays = DISPLAYS.lock().await;
+    let fixture = challenge_server(false, Some(Barrier::new(2))).await;
+    let mut daemon = TestDaemon::start('j', "google", fixture.address, 0, None).await;
+    let client = local_client();
+    let base = format!("http://{}", daemon.address);
+    let first_url = format!("{base}/search?q=first");
+    let second_url = format!("{base}/search?q=second");
+    let (first, second) = tokio::join!(
+        local_json(&client, &first_url),
+        local_json(&client, &second_url)
+    );
+    let first_challenge = only_challenge(&first);
+    let second_challenge = only_challenge(&second);
+    assert_eq!(first_challenge["id"], second_challenge["id"]);
+    for answer in [&first, &second] {
+        assert_eq!(answer["engines"][0]["state"], "blocked");
+        assert_eq!(
+            only_challenge(answer)["expires_at"],
+            answer["engines"][0]["ready_at"]
+        );
+    }
+    let status = local_json(&client, &format!("{base}/status")).await;
+    let challenge = only_challenge(&status);
+    assert_eq!(challenge["expires_at"], status["engines"][0]["ready_at"]);
+    let remaining = chrono::DateTime::parse_from_rfc3339(challenge["expires_at"].as_str().unwrap())
+        .unwrap()
+        .to_utc()
+        - chrono::Utc::now();
+    assert!(
+        (1190..=1200).contains(&remaining.num_seconds()),
+        "{remaining}"
+    );
+    let (port, _) = daemon.devtools_address();
+    let targets_url = format!("http://127.0.0.1:{port}/json/list");
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let targets = local_json(&client, &targets_url).await;
+            let challenge_tabs: Vec<_> = targets
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|target| {
+                    target["url"]
+                        .as_str()
+                        .is_some_and(|url| url.contains("/sorry/index"))
+                })
+                .collect();
+            if challenge_tabs.len() == 1 {
+                assert_eq!(challenge_tabs[0]["id"], challenge["id"]);
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("only one challenge tab should remain");
+    assert_eq!(fixture.searches.load(Ordering::SeqCst), 2);
+    daemon.stop(libc::SIGTERM).await;
+}
+
+#[tokio::test]
+async fn a_chrome_crash_removes_its_open_challenge() {
+    let _displays = DISPLAYS.lock().await;
+    let fixture = challenge_server(false, None).await;
+    let mut daemon = TestDaemon::start('m', "google", fixture.address, 0, None).await;
+    let client = local_client();
+    let base = format!("http://{}", daemon.address);
+    let answer = local_json(&client, &format!("{base}/search?q={QUERY}")).await;
+    let status_url = format!("{base}/status");
+    assert_eq!(
+        only_challenge(&local_json(&client, &status_url).await),
+        only_challenge(&answer)
+    );
+
+    let (chrome, group, display, xvfb) = browser_process(&daemon.run_dir());
+    assert_eq!(unsafe { libc::kill(chrome, libc::SIGKILL) }, 0);
+    wait_stopped(group, xvfb, &display).await;
+    let status = local_json(&client, &status_url).await;
+    assert_eq!(status["challenges"], serde_json::json!([]));
+    assert_eq!(
+        status["engines"][0]["ready_at"],
+        answer["engines"][0]["ready_at"]
+    );
+    assert_eq!(fixture.searches.load(Ordering::SeqCst), 1);
+    daemon.stop(libc::SIGTERM).await;
+}
+
+fn local_client() -> wreq::Client {
+    wreq::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .unwrap()
+}
+
+async fn local_json(client: &wreq::Client, url: &str) -> Value {
+    let response = client.get(url).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    response.json().await.unwrap()
+}
+
+fn only_challenge(answer: &Value) -> &Value {
+    let challenges = answer["challenges"].as_array().expect("a challenges array");
+    assert_eq!(challenges.len(), 1, "{answer}");
+    &challenges[0]
+}
+
+struct ChallengeFixture {
+    address: SocketAddr,
+    searches: Arc<AtomicUsize>,
+    inputs: Arc<AtomicUsize>,
+}
+
+async fn challenge_server(first_result: bool, barrier: Option<Barrier>) -> ChallengeFixture {
+    let searches = Arc::new(AtomicUsize::new(0));
+    let inputs = Arc::new(AtomicUsize::new(0));
+    let counted = searches.clone();
+    let events = inputs.clone();
+    let barrier = barrier.map(Arc::new);
+    let address = serve(
+        Router::new()
+            .route(
+                "/search",
+                get(move || {
+                    let first = counted.fetch_add(1, Ordering::SeqCst) == 0;
+                    let barrier = barrier.clone();
+                    async move {
+                        if let Some(barrier) = barrier {
+                            barrier.wait().await;
+                        }
+                        if first && first_result {
+                            Html(include_str!("../../fixtures/google/results.html")).into_response()
+                        } else {
+                            (
+                                StatusCode::FOUND,
+                                [(
+                                    header::LOCATION,
+                                    "/sorry/index?continue=fixture-query&q=fixture-token#fragment",
+                                )],
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/sorry/index",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Html(
+                            r#"<!doctype html>
+                    <script>
+                    for (const event of ['pointerdown', 'click', 'keydown', 'input']) {
+                        addEventListener(event, () => navigator.sendBeacon('/input'), true);
+                    }
+                    </script>
+                    <form id="captcha-form"><input><button>Continue</button></form>"#,
+                        ),
+                    )
+                }),
+            )
+            .route(
+                "/input",
+                post(move || {
+                    events.fetch_add(1, Ordering::SeqCst);
+                    async { StatusCode::NO_CONTENT }
+                }),
+            ),
+    )
+    .await;
+    ChallengeFixture {
+        address,
+        searches,
+        inputs,
+    }
 }
 
 #[tokio::test]

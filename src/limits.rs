@@ -114,6 +114,10 @@ impl Limits {
         self.last_state
     }
 
+    pub fn rest(&self) -> Option<(Instant, DateTime<Utc>)> {
+        self.rest
+    }
+
     fn active_rest(&self, now: Instant) -> Option<DateTime<Utc>> {
         self.rest
             .filter(|(deadline, _)| now < *deadline)

@@ -38,6 +38,7 @@ struct Answer {
     hits: Option<Vec<Hit>>,
     state: EngineState,
     error: Option<String>,
+    challenge: Option<&'static str>,
 }
 
 impl Answer {
@@ -46,14 +47,14 @@ impl Answer {
             hits: None,
             state,
             error: None,
+            challenge: None,
         }
     }
 
     fn error(message: String) -> Self {
         Self {
-            hits: None,
-            state: EngineState::Error,
             error: Some(message),
+            ..Self::without_hits(EngineState::Error)
         }
     }
 }
@@ -194,7 +195,7 @@ impl Searcher {
         }
         let mut answers = tasks.join_all().await;
         answers.sort_unstable_by_key(|(index, _, _)| *index);
-        let (engines, mut hits): (Vec<_>, Vec<_>) = answers
+        let (mut engines, mut hits): (Vec<_>, Vec<_>) = answers
             .into_iter()
             .map(|(_, status, hits)| (status, hits))
             .unzip();
@@ -217,30 +218,60 @@ impl Searcher {
                 }
             }
         }
+        let mut challenges = self
+            .browser
+            .as_ref()
+            .map(Browser::challenges)
+            .unwrap_or_default();
+        challenges.retain(|challenge| {
+            let Some(engine) = engines
+                .iter_mut()
+                .find(|engine| engine.name == challenge.engine)
+            else {
+                return false;
+            };
+            if engine.state == EngineState::Blocked {
+                // Another in-flight search may have extended the rest before we collected the queue.
+                engine.ready_at = Some(challenge.expires_at.clone());
+            }
+            true
+        });
         SearchResponse {
             query: query.to_string(),
             results,
             engines,
+            challenges,
         }
     }
 
     pub fn status(&self) -> StatusResponse {
+        let limits: Vec<_> = self
+            .engines
+            .iter()
+            .map(|slot| slot.limits.lock().expect("engine limits"))
+            .collect();
+        let challenges = self
+            .browser
+            .as_ref()
+            .map(Browser::challenges)
+            .unwrap_or_default();
+        let now = Instant::now();
         let engines = self
             .engines
             .iter()
-            .map(|slot| {
-                let limits = slot.limits.lock().expect("engine limits");
-                let now = Instant::now();
-                EngineHealth {
-                    name: slot.engine.name.to_string(),
-                    last_state: limits.last_state(),
-                    daily_count: limits.daily_count(now),
-                    daily_limit: self.daily_limit,
-                    ready_at: limits.peek(now).map(format_deadline),
-                }
+            .zip(limits)
+            .map(|(slot, limits)| EngineHealth {
+                name: slot.engine.name.to_string(),
+                last_state: limits.last_state(),
+                daily_count: limits.daily_count(now),
+                daily_limit: self.daily_limit,
+                ready_at: limits.peek(now).map(format_deadline),
             })
             .collect();
-        StatusResponse { engines }
+        StatusResponse {
+            engines,
+            challenges,
+        }
     }
 
     async fn search_engine(
@@ -277,13 +308,25 @@ impl Searcher {
             }
         }
         let url = (slot.engine.request_url)(&slot.base_url, query);
+        let mut challenge_tab = None;
         let answer = match method {
             Method::Http => self.fetch_http(slot.engine, &url).await,
             Method::Browser => {
                 let browser = self.browser.as_ref().expect("validated browser method");
                 match browser.open_tab(deadline).await {
-                    Ok(tab) => match tab.render(&url).await {
-                        Ok(page) => answer_for(slot.engine, page.status, &page.html),
+                    Ok(mut tab) => match tab.render(&url).await {
+                        Ok(page) => {
+                            let answer = answer_for(slot.engine, page.status, &page.html);
+                            if let Some(kind) = answer.challenge {
+                                challenge_tab = Some((browser, tab, kind, page.url));
+                                answer
+                            } else {
+                                match tab.close().await {
+                                    Ok(()) => answer,
+                                    Err(error) => Answer::error(error.message(&url)),
+                                }
+                            }
+                        }
                         Err(message) => Answer::error(message),
                     },
                     Err(error) => {
@@ -296,11 +339,11 @@ impl Searcher {
                 }
             }
         };
-        let ready_at = slot.limits.lock().expect("engine limits").record(
-            answer.state,
-            Instant::now(),
-            Utc::now(),
-        );
+        let mut limits = slot.limits.lock().expect("engine limits");
+        let ready_at = limits.record(answer.state, Instant::now(), Utc::now());
+        if let Some((browser, tab, kind, href)) = challenge_tab {
+            browser.hold(tab, slot.engine.name, kind, &href, limits.rest());
+        }
         (answer, ready_at)
     }
 
@@ -329,21 +372,22 @@ impl Searcher {
     }
 }
 
-fn format_deadline(time: DateTime<Utc>) -> String {
+pub(crate) fn format_deadline(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 fn answer_for(engine: &Engine, status: u16, body: &str) -> Answer {
-    if matches!(status, 403 | 429) {
-        return Answer::without_hits(EngineState::Blocked);
-    }
     match (engine.read)(status, body) {
+        Page::Challenge(kind) => Answer {
+            challenge: Some(kind),
+            ..Answer::without_hits(EngineState::Blocked)
+        },
+        _ if matches!(status, 403 | 429) => Answer::without_hits(EngineState::Blocked),
         Page::Blocked => Answer::without_hits(EngineState::Blocked),
         _ if status != 200 => Answer::error(format!("HTTP {status}")),
         Page::Results(hits) => Answer {
             hits: Some(hits),
-            state: EngineState::Ok,
-            error: None,
+            ..Answer::without_hits(EngineState::Ok)
         },
         Page::Empty => Answer::without_hits(EngineState::Empty),
         Page::ParseFailed => Answer::without_hits(EngineState::ParseFailed),
