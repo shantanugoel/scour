@@ -43,8 +43,8 @@ flowchart LR
 | HTTP tier | Sends the DuckDuckGo and Bing requests with the Chrome TLS profile. Uses IPv4 addresses for hosts it resolves locally. Supports one optional proxy for all engine requests. Google has no HTTP method. | `wreq`, `wreq-util` | built for DuckDuckGo and Bing |
 | Browser tier | Starts one Chrome on Xvfb on the first browser query. Every Chrome request uses one command-line proxy: the config proxy, or a local SOCKS5 forwarder that allows IPv4 only. Each query opens a tab in one shared query context, reads the main document status, URL and rendered HTML, then closes the tab unless it holds a challenge. The CDP port is fixed at `127.0.0.1:7269`. See "Browser lifecycle" below. | `chromiumoxide` 0.9 | built |
 | Engine state | Each engine tracks its last state, block rest, pace tokens and rolling 24-hour request count. Both methods of an engine share this state. | Rust, in memory | built for DuckDuckGo, Bing and Google |
-| Challenge queue | Keeps one open Google reCAPTCHA per engine with its ID, live link and expiry time. The agent passes the link to a person. The tab closes at `expires_at = ready_at`, and the challenge leaves the queue. Session teardown clears the queue. The done signal is planned (#47). Bing Turnstile is in the Backlog (#53). | Rust, in memory | built for Google |
-| Fixtures and canary | Saved DuckDuckGo, Bing and Google pages test the parsers. The Google fixtures are `fixtures/google/results.html` (the #15 page from more than 3 hours after a solve, 8 results), `web-results.html` (the #37 page, 10 results) and `sorry.html`. Planned: `scour canary` sends one query to each engine and prints its health. Also planned: the headful Bing result and Turnstile pages from spike #31 (`fixture-bing-results.html`, `fixture-bing-turnstile.html`). The #31 saver removed inline `<script>` text, so the Turnstile marker test also uses an unchanged #14 result page (`bing-bing-headful-01.html`). | Rust tests | built for DuckDuckGo, Bing and Google |
+| Challenge queue | Keeps one open Google reCAPTCHA per engine with its ID, live link and expiry time. The agent passes the link to a person. Each block moves the challenge to the new `ready_at`. When the tab loads results, the daemon ends the rest, removes the challenge and closes the tab. At expiry, the daemon removes the challenge and closes the tab. Closing the tab or ending the session clears the challenge and preserves the rest. Bing Turnstile is in the Backlog (#53). | Rust, in memory | built for Google |
+| Fixtures and canary | Saved DuckDuckGo, Bing and Google pages test the parsers. The Google fixtures are `fixtures/google/results.html` (the #15 page from more than 3 hours after a solve, 8 results), `web-results.html` (the #37 page, 10 results) and `sorry.html`. The `challenge-server` Docker target and browser tests share the local Google fixture server in `examples/challenge_server/`. Planned: `scour canary` sends one query to each engine and prints its health. Also planned: the headful Bing result and Turnstile pages from spike #31 (`fixture-bing-results.html`, `fixture-bing-turnstile.html`). The #31 saver removed inline `<script>` text, so the Turnstile marker test also uses an unchanged #14 result page (`bing-bing-headful-01.html`). | Rust tests | built for DuckDuckGo, Bing and Google |
 | Packaging | The `scour` image runs the HTTP engines and is about 138 MB on x86_64 and 159 MB on arm64. The planned `scour:browser` image adds Chromium and Xvfb. The installed Chromium of the browser spike is 437 MB. On Linux, install Chrome or Chromium and Xvfb. scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`, `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in order. | Docker, static musl binary | `scour` built for x86_64 and arm64, `scour:browser` planned |
 
 ## Browser lifecycle
@@ -67,8 +67,8 @@ flowchart LR
 - Query tabs share one CDP browser context. Its cache, history, cookies and storage stay in memory.
   Chrome starts with a temporary profile and a blank tab. Its `TMPDIR` is inside the run directory.
 - One supervisor task for each Chrome session ends the session when Chrome exits or when
-  `[browser] idle_seconds` passes without a query. The default is 5400 seconds (90 minutes); the range is
-  1 to 86400. A query that holds the CDP client makes the session busy, so the supervisor checks again later.
+  `[browser] idle_seconds` passes without a browser query or a solve. The default is 5400 seconds (90 minutes).
+  The range is 1 to 86400. A query or open challenge holds the CDP client and keeps the session busy.
   The deferred check stays in the supervisor's `select!`, so a Chrome crash still ends the session at once.
   The run directory and profile go away on both paths.
 - A query that reuses a running session and loses CDP while it opens its page ends that session and starts
@@ -174,7 +174,8 @@ result link and downloads no file, so this costs nothing.
   The browser page reader checks for `Page::Challenge` before the HTTP 403 or 429 rule.
   A challenge gives `blocked`, starts the rest, and keeps its tab open.
 - **Rest.** The first block starts a 10-minute rest by default. Each consecutive block doubles that duration, up to 4 hours.
-  An `ok` response clears rest and resets the count. An `empty`, `parse_failed` or `error` response leaves both unchanged.
+  An `ok` response or a solved challenge clears rest and resets the count.
+  An `empty`, `parse_failed` or `error` response leaves both unchanged.
   A monotonic clock controls when the next request can go out. The daemon stores a wall-clock deadline for each rest window.
   Searches during that window skip the request and return `blocked` with the same `ready_at`.
   The CLI and MCP round the remaining time up to seconds.
@@ -236,9 +237,13 @@ result link and downloads no file, so this costs nothing.
     unchanged. Chrome requires the numeric loopback address and the same port.
   - `expires_at` equals the engine's `ready_at`. At expiry, the daemon removes the challenge and closes the tab.
     A second search during rest returns the existing challenge. If two searches in flight hit a challenge,
-    the daemon holds the first tab, closes the second, and extends the first challenge to the new `ready_at`.
-  - Planned (#47): watch for the `GOOGLE_ABUSE_EXEMPTION` cookie or a Google result page in the tab.
-    When either appears, remove the challenge and end the rest.
+    the daemon holds the first tab and closes the second. Every block moves the open challenge to the new `ready_at`.
+  - When the tab loads results, the daemon ends the rest, removes the challenge, resets the browser idle timer,
+    and closes the tab. `last_state` still records the last search outcome.
+    A help page or another challenge page leaves the challenge open with its current expiry.
+    If the person closes the tab, the daemon removes the challenge and keeps the rest.
+  - The daemon listens for page loads, reads a snapshot with `Runtime.evaluate`, and uses `Target.closeTarget`
+    to close the tab. The snapshot contains the status, URL and rendered HTML. The engine reader treats the HTML as data.
 - **Configuration.** One TOML file holds the enabled engines. The default path is `$XDG_CONFIG_HOME/scour/config.toml`,
   or `$HOME/.config/scour/config.toml`. The `engines` key is a list; it defaults to `["duckduckgo"]`, and a person
   can add `bing`, and `google` with the browser. `scour serve --config <path>` reads another file. Invalid TOML stops the daemon with exit code 1.
@@ -362,9 +367,12 @@ result link and downloads no file, so this costs nothing.
   - We did not build a screencast page in the daemon. The inspector is sufficient, and a screencast page that
     connects to the CDP socket gives the same full control.
   - The challenge queue has its own lock. This lets status respond while the browser state lock is held during startup.
-- **The done signal from the cookie or the result page.** The `GOOGLE_ABUSE_EXEMPTION` cookie and a Google `/search`
-  result page show that Google accepted the solve. We did not use "the URL left `/sorry/`" alone, because a person
-  can move the tab to a wrong page, and that would look like a solve.
+- **A result page signals a solve.** `Page.loadEventFired` triggers the same page snapshot and engine reader as a query.
+  The watcher requires an `ok` result from the reader. A URL change alone could lead to a help page.
+  The `GOOGLE_ABUSE_EXEMPTION` cookie can expire while the session still gives results.
+  The watcher reads only the page snapshot, and only the main document's load triggers a read.
+  Not built: a solve that lands on a Google page with zero hits gives `parse_failed`, so that challenge stays
+  open until the rest ends.
 - **One proxy, no rotation.** A user on a server with a flagged datacenter IP can send requests through a home or
   residential proxy. We did not build a rotating pool, because it needs its own health checks and it is the start
   of a scraping service.

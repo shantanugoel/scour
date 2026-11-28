@@ -48,4 +48,24 @@ USER scour
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/scour-entrypoint"]
 CMD []
 
+FROM build AS challenge-server-build
+COPY examples/ examples/
+COPY fixtures/ fixtures/
+RUN case "$TARGETARCH" in \
+        amd64) target=x86_64-unknown-linux-musl ;; \
+        arm64) target=aarch64-unknown-linux-musl ;; \
+    esac \
+    && cargo zigbuild --locked --release --target "$target" --example challenge_server \
+    && cp "target/$target/release/examples/challenge_server" /build/challenge-server
+
+FROM debian:trixie-slim AS challenge-server
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=challenge-server-build /build/challenge-server /usr/local/bin/challenge-server
+EXPOSE 8080
+USER 10001
+ENTRYPOINT ["/usr/bin/tini", "--", "challenge-server"]
+CMD ["0.0.0.0:8080"]
+
 FROM runtime AS scour
