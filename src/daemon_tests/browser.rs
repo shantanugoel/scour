@@ -10,11 +10,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use async_tungstenite::tokio::{accept_async, connect_async};
 use axum::Router;
 use axum::extract::Query;
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
+use futures::StreamExt;
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -801,11 +804,7 @@ async fn a_query_does_not_restart_chrome_when_its_own_start_exits() {
     let engine = fixture_server().await;
     let mut chrome = TestDaemon::start('v', "duckduckgo@browser", engine, 0, None).await;
     assert_rendered(chrome.search(None).await);
-    let active_port =
-        fs::read_to_string(chrome.run_dir().join("profile/DevToolsActivePort")).unwrap();
-    let mut lines = active_port.lines();
-    let port: u16 = lines.next().unwrap().parse().unwrap();
-    let path = lines.next().unwrap();
+    let (port, path) = chrome.devtools_address();
     let relay = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let endpoint = format!("ws://{}{path}", relay.local_addr().unwrap());
     let mut daemon = TestDaemon::start('w', "duckduckgo@browser", engine, 0, Some(&endpoint)).await;
@@ -852,6 +851,68 @@ async fn a_query_does_not_restart_chrome_when_its_own_start_exits() {
     daemon.assert_empty_root();
     daemon.stop(libc::SIGTERM).await;
     forward.abort();
+    chrome.stop(libc::SIGTERM).await;
+}
+
+#[tokio::test]
+async fn a_tab_that_never_finishes_opening_ends_the_browser_session() {
+    let _displays = DISPLAYS.lock().await;
+    let engine = fixture_server().await;
+    let mut chrome = TestDaemon::start('n', "duckduckgo@browser", engine, 0, None).await;
+    assert_rendered(chrome.search(None).await);
+    let (port, path) = chrome.devtools_address();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let endpoint = format!("ws://{}{path}", listener.local_addr().unwrap());
+    let relay = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut client = accept_async(socket).await.unwrap();
+        let (mut chrome, _) = connect_async(format!("ws://127.0.0.1:{port}{path}"))
+            .await
+            .unwrap();
+        let mut withheld_load = false;
+        loop {
+            tokio::select! {
+                message = client.next() => {
+                    let Some(Ok(message)) = message else { return withheld_load };
+                    chrome.send(message).await.unwrap();
+                }
+                message = chrome.next() => {
+                    let message = message.unwrap().unwrap();
+                    let event: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                    // Chromiumoxide treats either event as evidence that a frame loaded.
+                    if event["method"] == "Page.frameStoppedLoading"
+                        || (event["method"] == "Page.lifecycleEvent" && event["params"]["name"] == "load")
+                    {
+                        withheld_load = true;
+                    } else {
+                        client.send(message).await.unwrap();
+                    }
+                }
+            }
+        }
+    });
+    let mut daemon = TestDaemon::start('o', "duckduckgo@browser", engine, 0, Some(&endpoint)).await;
+    fs::write(daemon.root.join("announce"), []).unwrap();
+    let answer = daemon.search(None).await;
+    assert_start_failure(answer, "no answer from 127.0.0.1 in 10 s");
+    poll(
+        "the session with the stuck tab to end",
+        Duration::from_secs(7),
+        || {
+            fs::read_dir(daemon.browser_root())
+                .unwrap()
+                .next()
+                .is_none()
+                .then_some(())
+        },
+    )
+    .await;
+    let withheld_load = timeout(Duration::from_secs(2), relay)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(withheld_load, "the relay did not withhold a load event");
+    daemon.stop(libc::SIGTERM).await;
     chrome.stop(libc::SIGTERM).await;
 }
 
@@ -1186,6 +1247,16 @@ exec sleep 60
             .unwrap()
             .unwrap()
             .path()
+    }
+
+    fn devtools_address(&self) -> (u16, String) {
+        let active_port =
+            fs::read_to_string(self.run_dir().join("profile/DevToolsActivePort")).unwrap();
+        let mut lines = active_port.lines();
+        (
+            lines.next().unwrap().parse().unwrap(),
+            lines.next().unwrap().to_owned(),
+        )
     }
 
     async fn stop(&mut self, signal: libc::c_int) {

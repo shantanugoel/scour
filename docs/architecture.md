@@ -180,6 +180,7 @@ result link and downloads no file, so this costs nothing.
   A browser query has 40 seconds from admission for the pace wait, the browser start, the tab wait and the page.
   The page gets up to 10 seconds of the remaining time, including the time to open its tab.
   The tab-open task can outlive the query deadline. It holds the permit so it can close a target that opens late.
+  If the task cannot open the tab in 10 seconds, it releases the permit and ends that Chrome session.
   Xvfb and Chrome each have 30 seconds to start. The start task keeps running if the query runs out of time.
   A timed-out browser query reports `error` with one of these messages:
   - `Chrome is still starting; search again in a few seconds` if the start or state lock takes too long.

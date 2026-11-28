@@ -20,7 +20,7 @@ use futures::StreamExt;
 use serde::Deserialize;
 use tokio::sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::{Instant, sleep, sleep_until, timeout_at};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use url::Url;
 
 use crate::search::TIMEOUT;
@@ -176,10 +176,30 @@ impl Browser {
 
             let opening_cdp = cdp.clone();
             let proxied = self.proxy.is_some();
+            let state = Arc::downgrade(&self.state);
+            let root = self.root.clone();
             // new_page gives us the target ID only after initialization. Keep the task
             // and its permit alive past the query deadline so it can close a late target.
             let opening = tokio::spawn(async move {
-                opening_cdp.new_page("about:blank").await.map(|page| Tab {
+                let _root = root;
+                let page = match timeout(TIMEOUT, opening_cdp.new_page("about:blank")).await {
+                    Err(_) | Ok(Err(CdpError::Timeout)) => {
+                        // Without the target ID, only ending this session can remove a late target.
+                        let session_cdp = Arc::downgrade(&opening_cdp);
+                        drop(permit);
+                        drop(opening_cdp);
+                        if let Some(state) = state.upgrade() {
+                            let state = state.lock_owned().await;
+                            if matches!(&*state, State::Running(session) if Weak::ptr_eq(&session_cdp, &Arc::downgrade(&session.cdp)))
+                            {
+                                end(state, State::Idle).await;
+                            }
+                        }
+                        return Err(CdpError::Timeout);
+                    }
+                    Ok(result) => result?,
+                };
+                Ok(Tab {
                     open: Some(OpenPage {
                         page,
                         cdp: opening_cdp,
