@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/shantanugoel/scour
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set the version
+        run: |
+          case "$GITHUB_REF_NAME" in
+            v*) version=${GITHUB_REF_NAME#v} ;;
+            *) echo "release: the tag must start with v" >&2; exit 1 ;;
+          esac
+          if ! printf '%s' "$version" | grep -Eq '^[0-9A-Za-z._-]+$'; then
+            echo "release: the tag is not a valid image tag: $version" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the binaries
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --target binary --output type=local,dest=dist .
+          mkdir -p release
+          tar -C dist/linux_amd64 -czf "release/scour-$VERSION-x86_64-unknown-linux-musl.tar.gz" scour
+          tar -C dist/linux_arm64 -czf "release/scour-$VERSION-aarch64-unknown-linux-musl.tar.gz" scour
+          (cd release && for file in *.tar.gz; do sha256sum "$file" > "$file.sha256"; done)
+          (cd release && sha256sum -c ./*.sha256)
+          test "$(find release -type f | wc -l)" -eq 4
+      - name: Smoke-test the binaries
+        run: |
+          fixture=$(mktemp -d)
+          mkdir -p "$fixture/www/html"
+          cp fixtures/duckduckgo/results.html "$fixture/www/html/index.html"
+          python3 -m http.server 18765 --bind 127.0.0.1 --directory "$fixture/www" >"$fixture/http.log" 2>&1 &
+          fixture_pid=$!
+          daemon_pid=
+          cleanup() {
+            if [ -n "$daemon_pid" ]; then
+              kill "$daemon_pid" 2>/dev/null || true
+              wait "$daemon_pid" 2>/dev/null || true
+            fi
+            kill "$fixture_pid" 2>/dev/null || true
+            wait "$fixture_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 50); do
+            if curl -fsS "http://127.0.0.1:18765/html/" >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          smoke() {
+            binary=$1
+            config="$fixture/config.toml"
+            printf 'engines = ["duckduckgo"]\n[testing.base_urls]\nduckduckgo = "http://127.0.0.1:18765"\n' > "$config"
+            "$binary" serve --config "$config" >"$fixture/daemon.log" 2>&1 &
+            daemon_pid=$!
+            ready=
+            for _ in $(seq 1 100); do
+              if "$binary" status >/dev/null 2>&1; then ready=1; break; fi
+              sleep 0.1
+            done
+            if [ -z "$ready" ]; then
+              cat "$fixture/daemon.log"
+              return 1
+            fi
+            output=$("$binary" search "release smoke")
+            printf '%s\n' "$output"
+            printf '%s\n' "$output" | grep -q 'duckduckgo@http: ok (10 results)'
+            kill "$daemon_pid"
+            wait "$daemon_pid" 2>/dev/null || true
+            daemon_pid=
+          }
+          smoke dist/linux_amd64/scour
+          smoke dist/linux_arm64/scour
+      - name: Build the images
+        run: |
+          for target in scour browser; do
+            for platform in linux/amd64 linux/arm64; do
+              arch=${platform#linux/}
+              docker buildx build --platform "$platform" --target "$target" --load \
+                -t "scour-release:$target-$arch" .
+            done
+          done
+      - name: Smoke-test the images
+        run: |
+          fixture=$(mktemp -d)
+          mkdir -p "$fixture/www/html"
+          sed -E 's#<link[^>]*>##g; s#<img[^>]*>##g' fixtures/duckduckgo/results.html > "$fixture/www/html/index.html"
+          python3 -m http.server 18765 --bind 0.0.0.0 --directory "$fixture/www" >"$fixture/http.log" 2>&1 &
+          fixture_pid=$!
+          printf 'engines = ["duckduckgo"]\n[testing.base_urls]\nduckduckgo = "http://host.docker.internal:18765"\n' > "$fixture/plain.toml"
+          printf 'engines = ["duckduckgo@browser"]\n[testing.base_urls]\nduckduckgo = "http://host.docker.internal:18765"\n' > "$fixture/browser.toml"
+          printf '#!/bin/sh\nexec /usr/bin/chromium --no-zygote "$@"\n' > "$fixture/chrome-no-zygote"
+          chmod 755 "$fixture/chrome-no-zygote"
+          containers=
+          cleanup() {
+            for name in $containers; do
+              docker rm -f "$name" >/dev/null 2>&1 || true
+            done
+            kill "$fixture_pid" 2>/dev/null || true
+            wait "$fixture_pid" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          for _ in $(seq 1 50); do
+            if curl -fsS "http://127.0.0.1:18765/html/" >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          smoke() {
+            image=$1
+            platform=$2
+            target=$3
+            arch=${platform#linux/}
+            name="scour-release-smoke-$target-$arch"
+            args=(--detach --name "$name" --platform "$platform" --add-host host.docker.internal:host-gateway)
+            if [ "$target" = browser ]; then
+              config="$fixture/browser.toml"
+              expected='duckduckgo@browser: ok (10 results)'
+              args+=(-p 127.0.0.1:7268:7268 -p 127.0.0.1:7269:7269)
+              if [ "$platform" = linux/arm64 ]; then
+                args+=(-e CHROME=/tmp/chrome-no-zygote -v "$fixture/chrome-no-zygote:/tmp/chrome-no-zygote:ro")
+              fi
+              args+=(-v "$config:/etc/scour/config.toml:ro" "$image" --config /etc/scour/config.toml --browser)
+            else
+              config="$fixture/plain.toml"
+              expected='duckduckgo@http: ok (10 results)'
+              args+=(-p 127.0.0.1:7268:7268)
+              args+=(-v "$config:/etc/scour/config.toml:ro" "$image" --config /etc/scour/config.toml)
+            fi
+            containers="$containers $name"
+            docker run "${args[@]}" >/dev/null
+            ready=
+            for _ in $(seq 1 300); do
+              if docker exec "$name" scour status >/dev/null 2>&1; then ready=1; break; fi
+              sleep 0.1
+            done
+            if [ -z "$ready" ]; then
+              docker logs "$name"
+              return 1
+            fi
+            output=$(docker exec "$name" scour search "release smoke")
+            printf '%s\n' "$output"
+            printf '%s\n' "$output" | grep -q "$expected"
+            docker stop "$name" >/dev/null
+            docker rm "$name" >/dev/null
+          }
+          for target in scour browser; do
+            for platform in linux/amd64 linux/arm64; do
+              arch=${platform#linux/}
+              smoke "scour-release:$target-$arch" "$platform" "$target"
+            done
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the images
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --target scour \
+            --push -t "$IMAGE:$VERSION" .
+          docker buildx build --platform linux/amd64,linux/arm64 --target browser \
+            --push -t "$IMAGE:$VERSION-browser" .
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=()
+          case "$VERSION" in
+            *-*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --title "$GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
