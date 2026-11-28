@@ -1369,6 +1369,47 @@ async fn chrome_crash_ends_the_session_and_the_next_query_starts_chrome() {
 }
 
 #[tokio::test]
+async fn a_browser_crash_keeps_chrome_files_in_the_run_directory() {
+    let _displays = DISPLAYS.lock().await;
+    let engine = fixture_server().await;
+    let mut daemon = TestDaemon::start('b', "duckduckgo@browser", engine, 0, None).await;
+    assert_rendered(daemon.search(None).await);
+    let run = daemon.run_dir();
+    let user = daemon.root.join("user");
+    let before = files_under(&user);
+
+    let (port, _) = daemon.devtools_address();
+    let crash = local_client()
+        .put(format!("http://127.0.0.1:{port}/json/new?chrome://crash"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(crash.status(), 200);
+
+    let dump = poll("the crash dump", Duration::from_secs(10), || {
+        crash_dump_under(&run).or_else(|| crash_dump_under(&user))
+    })
+    .await;
+    assert!(
+        dump.starts_with(&run),
+        "Chrome wrote the crash dump to {}",
+        dump.display()
+    );
+    let written: Vec<_> = files_under(&user)
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .collect();
+    assert!(
+        written.is_empty(),
+        "Chrome wrote files outside the run directory: {written:?}"
+    );
+
+    daemon.stop(libc::SIGTERM).await;
+    assert!(!run.exists(), "{}", run.display());
+    daemon.assert_empty_root();
+}
+
+#[tokio::test]
 async fn a_query_does_not_restart_chrome_when_its_own_start_exits() {
     let _displays = DISPLAYS.lock().await;
     let engine = fixture_server().await;
@@ -1696,6 +1737,7 @@ impl TestDaemon {
         let root = PathBuf::from(format!("/tmp/s{:x}{label}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("b")).unwrap();
+        fs::create_dir(root.join("user")).unwrap();
         let name = engine.split('@').next().unwrap();
         let browser = idle
             .map(|seconds| format!("[browser]\nidle_seconds = {seconds}\n"))
@@ -1742,9 +1784,14 @@ exec sleep 60
     }
 
     fn command(root: &Path, port: u16, endpoint: Option<&str>) -> Command {
+        let user = root.join("user");
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.args(["--exact", "daemon_tests::browser::signal_shutdown_reaps_chrome_and_preserves_existing_x_displays", "--nocapture"])
             .env(CHILD_ROOT, root).env(CHILD_PORT, port.to_string())
+            .env("HOME", user.join("home"))
+            .env("XDG_CONFIG_HOME", user.join("config"))
+            .env("XDG_CACHE_HOME", user.join("cache"))
+            .env("XDG_DATA_HOME", user.join("data"))
             .stdout(Stdio::null());
         if let Some(endpoint) = endpoint {
             command
@@ -2388,6 +2435,34 @@ fn assert_start_failure(response: SearchResponse, error: &str) {
     );
     assert_eq!(response.engines[0].error.as_deref(), Some(error));
     assert_eq!(response.engines[0].daily_count, 0);
+}
+
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => panic!("{}: {err}", dir.display()),
+        };
+        for entry in entries {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn crash_dump_under(root: &Path) -> Option<PathBuf> {
+    files_under(root)
+        .into_iter()
+        .find(|path| path.extension().is_some_and(|extension| extension == "dmp"))
 }
 
 fn assert_no_query_data(root: &Path) {
