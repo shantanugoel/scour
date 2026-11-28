@@ -371,6 +371,8 @@ result link and downloads no file, so this costs nothing.
   The watcher requires an `ok` result from the reader. A URL change alone could lead to a help page.
   The `GOOGLE_ABUSE_EXEMPTION` cookie can expire while the session still gives results.
   The watcher reads only the page snapshot, and only the main document's load triggers a read.
+  Not built: a solve that lands on a Google page with zero hits gives `parse_failed`, so that challenge stays
+  open until the rest ends.
 - **One proxy, no rotation.** A user on a server with a flagged datacenter IP can send requests through a home or
   residential proxy. We did not build a rotating pool, because it needs its own health checks and it is the start
   of a scraping service.

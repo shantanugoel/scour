@@ -59,10 +59,13 @@ RUN case "$TARGETARCH" in \
     && cp "target/$target/release/examples/challenge_server" /build/challenge-server
 
 FROM debian:trixie-slim AS challenge-server
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tini \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=challenge-server-build /build/challenge-server /usr/local/bin/challenge-server
 EXPOSE 8080
 USER 10001
-ENTRYPOINT ["challenge-server"]
+ENTRYPOINT ["/usr/bin/tini", "--", "challenge-server"]
 CMD ["0.0.0.0:8080"]
 
 FROM runtime AS scour
