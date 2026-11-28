@@ -11,7 +11,7 @@ use url::Url;
 use crate::api::{
     EngineHealth, EngineState, EngineStatus, ResultItem, SearchResponse, StatusResponse,
 };
-use crate::browser::Browser;
+use crate::browser::{Browser, Rendered};
 use crate::config::Config;
 use crate::engines::{self, Engine, Hit, Method, Page};
 use crate::limits::{Admit, Limits};
@@ -31,7 +31,7 @@ struct EngineSlot {
     engine: &'static Engine,
     method: Method,
     base_url: Url,
-    limits: Mutex<Limits>,
+    limits: Arc<Mutex<Limits>>,
 }
 
 struct Answer {
@@ -94,7 +94,7 @@ impl Searcher {
                     .get(engine.name)
                     .cloned()
                     .unwrap_or_else(|| Url::parse(engine.base_url).expect("engine base URL")),
-                limits: Mutex::new(Limits::new(config.rest, config.limits)),
+                limits: Arc::new(Mutex::new(Limits::new(config.rest, config.limits))),
             })
             .collect();
         Self {
@@ -341,8 +341,22 @@ impl Searcher {
         };
         let mut limits = slot.limits.lock().expect("engine limits");
         let ready_at = limits.record(answer.state, Instant::now(), Utc::now());
+        if ready_at.is_some()
+            && let Some(browser) = &self.browser
+        {
+            browser.move_challenge(slot.engine.name, limits.rest());
+        }
         if let Some((browser, tab, kind, href)) = challenge_tab {
-            browser.hold(tab, slot.engine.name, kind, &href, limits.rest());
+            let engine = slot.engine;
+            let engine_limits = slot.limits.clone();
+            let solved = move |page: &Rendered| {
+                let ok = answer_for(engine, page.status, &page.html).state == EngineState::Ok;
+                if ok {
+                    engine_limits.lock().expect("engine limits").end_rest();
+                }
+                ok
+            };
+            browser.hold(tab, engine.name, kind, &href, limits.rest(), solved);
         }
         (answer, ready_at)
     }

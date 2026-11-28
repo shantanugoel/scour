@@ -118,6 +118,11 @@ impl Limits {
         self.rest
     }
 
+    pub fn end_rest(&mut self) {
+        self.rest = None;
+        self.consecutive_blocks = 0;
+    }
+
     fn active_rest(&self, now: Instant) -> Option<DateTime<Utc>> {
         self.rest
             .filter(|(deadline, _)| now < *deadline)
@@ -166,8 +171,7 @@ impl Limits {
                 Some(ready_at)
             }
             EngineState::Ok => {
-                self.consecutive_blocks = 0;
-                self.rest = None;
+                self.end_rest();
                 None
             }
             EngineState::Empty
@@ -361,22 +365,29 @@ mod tests {
     #[tokio::test]
     async fn ok_clears_rest_and_resets_the_block_count() {
         pause();
-        let mut limits = Limits::new(Duration::from_secs(10), LimitSettings::default());
-        let wall = Utc::now();
-        limits.record(EngineState::Blocked, Instant::now(), wall);
-        advance(Duration::from_secs(10)).await;
-        let wall = wall + TimeDelta::seconds(10);
-        limits.record(EngineState::Blocked, Instant::now(), wall);
+        for solved in [false, true] {
+            let mut limits = Limits::new(Duration::from_secs(10), LimitSettings::default());
+            let wall = Utc::now();
+            limits.record(EngineState::Blocked, Instant::now(), wall);
+            advance(Duration::from_secs(10)).await;
+            let wall = wall + TimeDelta::seconds(10);
+            limits.record(EngineState::Blocked, Instant::now(), wall);
 
-        assert_eq!(limits.record(EngineState::Ok, Instant::now(), wall), None);
-        assert!(matches!(
-            limits.admit(Instant::now(), wall),
-            Admit::SendAt(_)
-        ));
-        assert_eq!(
-            limits.record(EngineState::Blocked, Instant::now(), wall),
-            Some(wall + TimeDelta::seconds(10))
-        );
+            if solved {
+                limits.end_rest();
+                assert_eq!(limits.last_state(), Some(EngineState::Blocked));
+            } else {
+                assert_eq!(limits.record(EngineState::Ok, Instant::now(), wall), None);
+            }
+            assert!(matches!(
+                limits.admit(Instant::now(), wall),
+                Admit::SendAt(_)
+            ));
+            assert_eq!(
+                limits.record(EngineState::Blocked, Instant::now(), wall),
+                Some(wall + TimeDelta::seconds(10))
+            );
+        }
     }
 
     #[tokio::test]

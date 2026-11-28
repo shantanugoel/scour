@@ -132,8 +132,9 @@ A user-supplied Chrome DevTools URL is planned. HTTP and browser queries share t
 The daemon keeps the temporary profile in `/dev/shm/scour-<uid>`, a memory-backed directory with mode `0700`.
 Each Chrome session uses the short run directory `<root>/<pid>-<nanos>` for its profile and `TMPDIR`, because
 Chrome's Unix socket path has a length limit. The daemon deletes everything in the root at start.
-The daemon stops Chrome and Xvfb after 90 minutes without a browser query. Set `[browser] idle_seconds` to
-change this time. An open challenge keeps Chrome running. A `kill -9` of the daemon also stops Chrome and Xvfb. The next `scour serve --browser`
+The daemon stops Chrome and Xvfb after 90 minutes without a browser query or a successful challenge solve.
+Set `[browser] idle_seconds` to change this time. An open challenge keeps Chrome running.
+A `kill -9` of the daemon also stops Chrome and Xvfb. The next `scour serve --browser`
 deletes the left-over profile before the first query. Stop the daemon with Ctrl-C or SIGTERM to close Chrome
 and Xvfb and delete the temporary profile. The default 64 MiB of `/dev/shm` in Docker is enough; the profile
 used 6.1 MiB after 60 pages.
@@ -157,7 +158,9 @@ Each item has these fields.
 | `live_url` | The Chrome DevTools inspector link on `127.0.0.1:7269` |
 | `expires_at` | When scour closes the tab, equal to the engine's `ready_at` |
 
-An open challenge uses one of the four query tabs. If the browser session ends first, the challenge leaves the list.
+An open challenge uses one of the four query tabs. When the tab loads Google results, scour ends the rest,
+removes the challenge, and closes the tab. The next search uses the same Chrome session if it is still running.
+If you close the tab or the browser session ends first, the challenge leaves the list and the rest continues.
 
 The link gives full control of the scour Chrome session. Give the link to the person who will use it.
 For a daemon on another machine, run this command on the computer where you will open the link.
@@ -323,6 +326,20 @@ duckduckgo = "http://127.0.0.1:8080"
 
 Each URL must use HTTP or HTTPS. A key for an unknown or disabled engine stops the daemon with exit code 1.
 Each engine still uses its normal search path and query parameters.
+
+To try the Google handoff locally, start the fixture server and set `google = "http://127.0.0.1:8080"` under
+`[testing.base_urls]`. Start scour with `google` enabled and `--browser`. Open the live link and click **Solve (local test)**.
+
+```sh
+cargo run --example challenge_server -- 127.0.0.1:8080
+```
+
+To run the fixture in a second container, build the `challenge-server` image. Run both containers on the same Docker
+network and use the fixture container's name and port `8080` in the Google base URL.
+
+```sh
+docker build --target challenge-server -t scour-challenge-server .
+```
 
 ## Check
 
