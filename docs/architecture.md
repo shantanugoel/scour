@@ -279,7 +279,7 @@ result link and downloads no file, so this costs nothing.
 - **State.** The daemon writes no query and no result to disk. It prints one start line and no query. It installs
   no `tracing` subscriber, so a library log call cannot print a query. Engine limits and health live in memory.
   Each engine has its own mutex. The code releases it before any wait or network request.
-  The daemon deletes the temporary browser profile when Chrome stops. The planned Google solve keeps the
+  The daemon deletes the temporary browser profile when Chrome stops. A Google solve through the live link keeps the
   session in the query context's memory, so a browser stop ends it. The session is more than the
   `GOOGLE_ABUSE_EXEMPTION` cookie: in spike #15, Google kept giving results for 5 hours after that cookie expired.
 - **Between the parts.** The CLI talks to the daemon directly with HTTP JSON and bypasses all proxies.
@@ -305,7 +305,7 @@ result link and downloads no file, so this costs nothing.
   difference. When the only enabled engine reports a block, the answer has no results. Pace and daily limits
   reduce the chance of a block.
 - **The CDP client in the daemon.** `chromiumoxide` drove all steps of a Google search in the spikes.
-  The planned handoff link uses the same CDP server.
+  The challenge handoff link uses the same CDP server.
   - The daemon spawns and reaps its own process groups. Chrome's stderr identifies its own CDP endpoint on a
     fixed or ephemeral port. If Chrome falls back to `[::1]`, the daemon rejects the endpoint and stops Chrome.
   - A CDP browser context keeps query data off disk and preserves cookies between tabs. With `--incognito`,

@@ -60,7 +60,7 @@ The first useful version lets a person or an agent do these things:
 - The `--browser` flag starts the browser tier. A person can send any enabled engine through the browser.
   The tier uses headful Chrome on a virtual display (Xvfb). Chrome runs in a separate process.
   Google uses the browser. A CDP URL from a person is planned.
-- The planned CAPTCHA handoff will let a person solve a CAPTCHA through a live link that the agent passes on.
+- The CAPTCHA handoff lets a person solve a Google CAPTCHA through a live link that the agent passes on.
   A person can open the link on the machine that runs scour, or from another computer through an SSH tunnel.
 
 Planned for a later milestone: an agent can fetch one page as Markdown. A person can connect an external CAPTCHA

@@ -157,7 +157,7 @@ Each item has these fields.
 | `live_url` | The Chrome DevTools inspector link on `127.0.0.1:7269` |
 | `expires_at` | When scour closes the tab, equal to the engine's `ready_at` |
 
-An open challenge uses one of the four query tabs. Chrome also closes the tab if the session ends first.
+An open challenge uses one of the four query tabs. If the browser session ends first, the challenge leaves the list.
 
 The link gives full control of the scour Chrome session. Give the link to the person who will use it.
 For a daemon on another machine, run this command on the computer where you will open the link.
