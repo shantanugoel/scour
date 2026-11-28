@@ -49,8 +49,9 @@ A scenario:
 The first useful version lets a person or an agent do these things:
 
 - An agent can search the web through MCP over HTTP, and get results from DuckDuckGo, the default cheap HTTP
-  engine. A person can turn on Bing, and Google with the browser. Brave and Mojeek are planned as opt-in engines.
-  scour merges the results when two or more engines answer.
+  engine. A person can turn on Bing, and Google with the browser. The `scour:browser` image turns on DuckDuckGo
+  and Google and starts the browser; it is the only target that enables Google by default. Brave and Mojeek are
+  planned as opt-in engines. scour merges the results when two or more engines answer.
 - An `engines` argument lets an agent select the engines for one query, and the method of each engine:
   HTTP or the browser (for example, `duckduckgo@browser`). The config sets the default method.
 - A person can start one daemon (`scour serve`) that all agents on the machine share, and can search from the CLI.
@@ -81,8 +82,8 @@ solver plugin.
   is for Linux only.
 - We do not start one process for each agent (MCP over stdio), because one shared daemon must own the engine state
   and the rate limits.
-- We do not make Google a default engine, because Google needs JavaScript and a browser. Raw HTTP got 0 results in
-  each test.
+- We do not make Google a default engine in the plain image or the binary, because Google needs JavaScript and a
+  browser. Raw HTTP got 0 results in each test. The `scour:browser` image enables Google by default.
 - We do not make Bing, Brave or Mojeek a default engine. In the cheap-engine spike, 0 of 238 plain HTTP Bing
   results matched the query. Brave gave HTTP 429 and Mojeek gave HTTP 403. A person can turn on Bing. Brave and
   Mojeek are planned.
@@ -108,14 +109,16 @@ solver plugin.
 - **Platform and language:** Rust, because the owner selected it and a static binary is small. The spike program
   with `wreq` is a static musl binary of 8.2 MB, with a peak of 28.8 MiB of memory. Linux only for the first
   release. There are two Docker images: `scour` (the binary and the cheap engines) and `scour:browser` (the
-  binary, Chrome and Xvfb). On bare Linux, the user installs Chrome or Chromium and Xvfb.
+  binary, Chrome and Xvfb). The browser image enables Google by default; the other targets keep DuckDuckGo only.
+  On bare Linux, the user installs Chrome or Chromium and Xvfb.
   scour runs `Xvfb` from `PATH`. For Chrome, it checks `CHROME`, then `chrome`, `chrome-browser`,
   `google-chrome-stable`, `chromium` and `chromium-browser` on `PATH`, in that order.
 - **Cost:** The core uses no paid service. A CAPTCHA solver service is an external plugin that the user pays for.
   Tests make no paid model call.
 - **Privacy and data:** scour runs on the machine of the user. It keeps no queries and no results on disk. It keeps
   the engine state in memory, and only the configuration file on disk.
-- **Search budget:** DuckDuckGo is the only default engine, thus all agents on the machine share one budget.
+- **Search budget:** DuckDuckGo is the default engine in the plain image and the binary. The `scour:browser`
+  image also enables Google. All agents on the machine share one budget for each engine.
   Measured: DuckDuckGo answered 60 of 60 queries in 60 minutes, at 1 request in 31 to 89 seconds. Not measured: a
   faster pace, a longer run, and the limit for one day. The research estimate is 50 to 100 queries each day from
   one IP. scour shows the daily count of each engine and stops an engine at its limit.
@@ -138,7 +141,6 @@ solver plugin.
 
 | Question | How we answer it (a spike, the owner, a milestone) | What waits on it |
 | --- | --- | --- |
-| How does a person reach the live link when Chrome runs in Docker, with the CDP port on the loopback of the container? Which address does the daemon listen on in the container? Each answer can make the localhost invariant weaker. | The owner, in the plan of milestone 2 | The `scour:browser` image, and the handoff in Docker |
 | Does a solved Chrome session stay unblocked with no search for hours? With one search each hour, a solved session gave Google results on 8 of 8 searches for 8 hours (#15). Google kept giving results after the `GOOGLE_ABUSE_EXEMPTION` cookie expired at 2h55m. An idle session is not tested. | Spike #36 | The idle time before the daemon stops the browser, and whether a keep-warm option is necessary |
 | How long does a solved session that gets one search each hour last after 8 hours? No CAPTCHA came in the 8 hours of #15. The result is from one IP and one day. | No spike is planned. Milestone 2 can measure it in use. | How often Google needs a person |
 | How often does a new headful Chrome session get a reCAPTCHA on its first Google query? 1 of 3 sessions did: 1 of 2 in the browser spike, and 0 of 1 in the Ardia spike (#32), which got results on 3 of 3 queries. | Milestone 2 | How often Google needs a person |
