@@ -645,6 +645,8 @@ impl Session {
             .arg("--proxy-bypass-list=<-loopback>")
             .arg(format!("--host-resolver-rules={resolver}"))
             .args([
+                // Under qemu-user the children of the zygote (renderers, GPU process) die at start.
+                "--no-zygote",
                 "--no-sandbox",
                 "--remote-debugging-address=127.0.0.1",
                 "--no-first-run",

@@ -212,11 +212,14 @@ docker rm "$container"
 
 ### The scour:browser image
 
-Build the `browser` target. It adds Chromium and Xvfb. The image is about 1.16 GB on x86_64.
+Build the `browser` target. It adds Chromium and Xvfb. The image is about 1.16 GB on x86_64 and 1.18 GB on arm64.
 
 ```sh
 docker build --target browser -t scour:browser .
 ```
+
+Add `--platform linux/arm64` for an arm64 image. On x86_64, enable emulation as shown above. The runtime
+packages install under QEMU, so this build is slow.
 
 Start it with both ports published on host loopback.
 
@@ -229,9 +232,10 @@ docker run -d --name scour-browser \
 The image starts `scour serve --browser`. Its config at `/home/scour/.config/scour/config.toml` enables
 DuckDuckGo and Google. Google is on in this image only. The plain image and the binary keep DuckDuckGo only.
 
-A live Google search used a peak of 514 MiB in the container. The profile used about 6 MiB of `/dev/shm` after a
-browser query, so the default 64 MiB is enough. Chrome runs as user `scour` (UID 10001) with `--no-sandbox`.
-`docker stop` deletes the profile and ends in under 2 s.
+A live Google search used a peak of 514 MiB in the container on x86_64. The peak memory on the Raspberry Pi is
+not measured yet. The profile used about 6 MiB of `/dev/shm` after a browser query, so the default 64 MiB is
+enough. Chrome runs as user `scour` (UID 10001) with `--no-sandbox`. `docker stop` deletes the profile and ends
+in under 2 s.
 
 ### Pass a config file
 
