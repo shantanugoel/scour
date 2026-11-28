@@ -266,7 +266,7 @@ docker run -d --name scour-browser \
 ```
 
 The directory must belong to UID 10001. Otherwise the daemon exits with code 1 and says that it is not a
-directory of this user.
+directory of this user. Use a dedicated directory: the daemon deletes every entry in the profile root at start.
 
 ### Risks
 
